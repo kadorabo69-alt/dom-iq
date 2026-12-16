@@ -12,6 +12,14 @@ interface EncryptedSecretRecord {
   updatedAt: number;
 }
 
+export function isValidGoogleAiKeyFormat(rawKey: string): boolean {
+  const trimmed = rawKey.trim();
+  if (trimmed.length < 20 || /\s/.test(trimmed)) {
+    return false;
+  }
+  return trimmed.startsWith('AQ.') || trimmed.startsWith('AIza');
+}
+
 function toStrictBytes(input: Uint8Array): Uint8Array<ArrayBuffer> {
   const copy = new Uint8Array(new ArrayBuffer(input.byteLength));
   copy.set(input);
@@ -88,8 +96,8 @@ async function getOrCreateDeviceKey(db: IDBDatabase): Promise<CryptoKey> {
 
 export async function saveByokApiKey(rawApiKey: string): Promise<void> {
   const trimmed = rawApiKey.trim();
-  if (!trimmed) {
-    throw new Error('API key must not be empty');
+  if (!isValidGoogleAiKeyFormat(trimmed)) {
+    throw new Error('Invalid Google AI Studio API key format');
   }
 
   const db = await openVaultDb();
@@ -138,6 +146,23 @@ export async function loadByokApiKey(): Promise<string | null> {
     return new TextDecoder().decode(decryptedBuffer);
   } finally {
     db.close();
+  }
+}
+
+export async function hasByokApiKey(): Promise<boolean> {
+  try {
+    const db = await openVaultDb();
+    try {
+      const [key, record] = await Promise.all([
+        idbGet<CryptoKey>(db, KEY_STORE, DEVICE_KEY_ID),
+        idbGet<EncryptedSecretRecord>(db, SECRET_STORE, GEMINI_KEY_ID),
+      ]);
+      return Boolean(key && record && record.ciphertext.byteLength > 0);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
   }
 }
 
