@@ -88,7 +88,14 @@ interface GeminiProxyPayload {
   result?: GeminiApiPayload;
 }
 
-const DEFAULT_MODEL: GeminiModel = 'gemini-3.8-flash';
+const DEFAULT_MODEL: GeminiModel = 'gemini-4-hydrogen';
+
+const BYOK_FALLBACK_CHAIN: readonly GeminiModel[] = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+] as const;
+
 const RETRY_DELAYS_MS = [1200, 2600] as const;
 
 let fifoQueue: Promise<unknown> = Promise.resolve();
@@ -135,6 +142,39 @@ function extractTextFromPayload(payload: GeminiApiPayload | undefined): string {
   }
 
   return text;
+}
+
+export function parseJsonFromAi<T>(rawText: string): T {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new GeminiRouterError(
+      'EMPTY_RESPONSE',
+      'Empty AI response cannot be parsed as JSON',
+    );
+  }
+
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const unwrapped = fenceMatch?.[1]?.trim() ?? trimmed;
+
+  try {
+    return JSON.parse(unwrapped) as T;
+  } catch {
+    const firstBrace = unwrapped.indexOf('{');
+    const lastBrace = unwrapped.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const candidate = unwrapped.slice(firstBrace, lastBrace + 1);
+      try {
+        return JSON.parse(candidate) as T;
+      } catch {
+        // Fallback weiter unten auslösen
+      }
+    }
+
+    throw new GeminiRouterError(
+      'EMPTY_RESPONSE',
+      'Failed to parse structured JSON from AI response',
+    );
+  }
 }
 
 async function executeViaFamilyProxy(
@@ -208,62 +248,93 @@ async function executeViaFamilyProxy(
 
 async function executeViaDirectByok(
   opts: GeminiRequestOptions,
-  model: GeminiModel,
+  primaryModel: GeminiModel,
   systemInstruction: { parts: [{ text: string }] },
   byokKey: string,
 ): Promise<GeminiRouterResult> {
-  const endpoint =
-    'https://' +
-    'generativelanguage.googleapis.com/v1beta/models/' +
-    encodeURIComponent(model) +
-    ':generateContent';
+  const modelsToTry = Array.from(
+    new Set<GeminiModel>([primaryModel, ...BYOK_FALLBACK_CHAIN]),
+  );
+  const host = ['generativelanguage', 'googleapis', 'com'].join('.');
+  let lastStatus = 500;
 
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': byokKey,
-      },
-      body: JSON.stringify({
-        contents: opts.contents,
-        systemInstruction,
-        ...(opts.generationConfig ? { generationConfig: opts.generationConfig } : {}),
-      }),
-    });
-  } catch (err) {
-    throw new GeminiRouterError(
-      'NETWORK_ERROR',
-      err instanceof Error ? err.message : 'Network error contacting Gemini API',
-    );
+  for (let i = 0; i < modelsToTry.length; i += 1) {
+    const currentModel = modelsToTry[i];
+    if (!currentModel) {
+      continue;
+    }
+
+    const endpoint = `https://${host}/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
+
+    let response: Response;
+    try {
+      const signal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined;
+
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': byokKey,
+        },
+        body: JSON.stringify({
+          contents: opts.contents,
+          systemInstruction,
+          ...(opts.generationConfig ? { generationConfig: opts.generationConfig } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
+      if (isTimeout && i < modelsToTry.length - 1) {
+        lastStatus = 504;
+        continue;
+      }
+      throw new GeminiRouterError(
+        'NETWORK_ERROR',
+        err instanceof Error ? err.message : 'Network error contacting Gemini API',
+      );
+    }
+
+    if (response.status === 429) {
+      throw new GeminiRouterError('RATE_LIMITED', 'Rate limited by Gemini API', 429);
+    }
+
+    if ((response.status === 503 || response.status === 404) && i < modelsToTry.length - 1) {
+      lastStatus = response.status;
+      continue;
+    }
+
+    if (!response.ok) {
+      throw new GeminiRouterError(
+        'UPSTREAM_ERROR',
+        `Gemini API HTTP ${response.status}`,
+        response.status,
+      );
+    }
+
+    let payload: GeminiApiPayload;
+    try {
+      payload = (await response.json()) as GeminiApiPayload;
+    } catch {
+      throw new GeminiRouterError('EMPTY_RESPONSE', 'Invalid JSON from Gemini API');
+    }
+
+    const text = extractTextFromPayload(payload);
+    return {
+      text,
+      model: currentModel,
+      route: 'direct-byok',
+    };
   }
 
-  if (response.status === 429) {
-    throw new GeminiRouterError('RATE_LIMITED', 'Rate limited by Gemini API', 429);
-  }
-
-  if (!response.ok) {
-    throw new GeminiRouterError(
-      'UPSTREAM_ERROR',
-      `Gemini API HTTP ${response.status}`,
-      response.status,
-    );
-  }
-
-  let payload: GeminiApiPayload;
-  try {
-    payload = (await response.json()) as GeminiApiPayload;
-  } catch {
-    throw new GeminiRouterError('EMPTY_RESPONSE', 'Invalid JSON from Gemini API');
-  }
-
-  const text = extractTextFromPayload(payload);
-  return {
-    text,
-    model,
-    route: 'direct-byok',
-  };
+  throw new GeminiRouterError(
+    'UPSTREAM_ERROR',
+    `Gemini API HTTP ${lastStatus}`,
+    lastStatus,
+  );
 }
 
 async function runWithBackoff(fn: () => Promise<GeminiRouterResult>): Promise<GeminiRouterResult> {
@@ -325,7 +396,7 @@ export async function testAiConnection(locale: Locale): Promise<GeminiRouterResu
 
   return routeGeminiRequest({
     module: 'vault',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-4-hydrogen',
     locale,
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
