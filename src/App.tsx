@@ -5,6 +5,7 @@ import { AppShell } from './components/layout/AppShell';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { I18nProvider, useI18n } from './i18n/I18nContext';
 
+const HubModule = lazy(() => import('./modules/hub'));
 const DiagnosticsModule = lazy(() => import('./modules/diagnostics'));
 const ReceiptsModule = lazy(() => import('./modules/receipts'));
 const InventoryModule = lazy(() => import('./modules/inventory'));
@@ -92,6 +93,14 @@ export function App() {
           <Routes>
             <Route element={<AppShell />}>
               <Route
+                path="/hub"
+                element={
+                  <Suspense fallback={<ModuleFallback />}>
+                    <HubModule />
+                  </Suspense>
+                }
+              />
+              <Route
                 path="/diagnostics"
                 element={
                   <Suspense fallback={<ModuleFallback />}>
@@ -123,7 +132,7 @@ export function App() {
                   </Suspense>
                 }
               />
-              <Route path="*" element={<Navigate to="/diagnostics" replace />} />
+              <Route path="*" element={<Navigate to="/hub" replace />} />
             </Route>
           </Routes>
         </HashRouter>

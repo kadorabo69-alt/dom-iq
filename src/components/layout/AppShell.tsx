@@ -1,4 +1,4 @@
-import { Package, Receipt, ShieldCheck, Sprout, type LucideIcon } from 'lucide-react';
+import { Home, Package, Receipt, ShieldCheck, Sprout, type LucideIcon } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useI18n } from '../../i18n/I18nContext';
 import type { TranslationKey } from '../../i18n/dictionaries';
@@ -11,6 +11,7 @@ interface TabItem {
 }
 
 const TABS: readonly TabItem[] = [
+  { to: '/hub', labelKey: 'nav.hub', icon: Home },
   { to: '/diagnostics', labelKey: 'nav.diagnostics', icon: Sprout },
   { to: '/receipts', labelKey: 'nav.receipts', icon: Receipt },
   { to: '/inventory', labelKey: 'nav.inventory', icon: Package },
@@ -61,7 +62,7 @@ export function AppShell() {
         aria-label="Primary Navigation"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200/70 bg-white/80 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl dark:border-zinc-800/70 dark:bg-zinc-950/80"
       >
-        <div className="mx-auto grid h-16 max-w-2xl grid-cols-4 px-2">
+        <div className="mx-auto grid h-16 max-w-2xl grid-cols-5 px-1">
           {TABS.map(({ to, labelKey, icon: Icon }) => (
             <NavLink
               key={to}
@@ -69,7 +70,7 @@ export function AppShell() {
               onClick={() => triggerHaptic('light')}
               className={({ isActive }) =>
                 [
-                  'flex flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-medium transition',
+                  'flex flex-col items-center justify-center gap-1 rounded-2xl px-0.5 text-[10px] font-medium transition',
                   isActive
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
@@ -77,7 +78,7 @@ export function AppShell() {
               }
             >
               <Icon className="h-5 w-5" aria-hidden="true" />
-              <span>{t(labelKey)}</span>
+              <span className="max-w-full truncate">{t(labelKey)}</span>
             </NavLink>
           ))}
         </div>

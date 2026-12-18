@@ -1,5 +1,6 @@
 import {
   Check,
+  Clock,
   Copy,
   Download,
   KeyRound,
@@ -26,6 +27,30 @@ import {
   buildWhatsAppShareUrl,
   downloadHouseholdBackup,
 } from '../../lib/security/householdService';
+
+const BACKUP_TIMESTAMP_KEY = 'domiq:backup:lastAt';
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+function readLastBackupAt(): string | null {
+  try {
+    const raw = window.localStorage.getItem(BACKUP_TIMESTAMP_KEY);
+    if (!raw) {
+      return null;
+    }
+    const time = Date.parse(raw);
+    return Number.isFinite(time) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastBackupAt(iso: string): void {
+  try {
+    window.localStorage.setItem(BACKUP_TIMESTAMP_KEY, iso);
+  } catch {
+    // Safari Private Mode still ignorieren
+  }
+}
 
 export default function VaultModule() {
   const { locale, t } = useI18n();
@@ -64,6 +89,11 @@ export default function VaultModule() {
   const [aiResult, setAiResult] = useState<GeminiRouterResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  // Local Backup Reminder State
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() =>
+    readLastBackupAt(),
+  );
+
   const isSetupMode = status?.vaultInitialized !== true;
   const usedToday = status?.usedToday ?? 0;
   const dailyLimit = status?.dailyLimit ?? 0;
@@ -90,6 +120,40 @@ export default function VaultModule() {
       return 'bg-sky-500/15 text-sky-700 dark:text-sky-300';
     }
     return 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300';
+  })();
+
+  const backupStatus = (() => {
+    if (!lastBackupAt) {
+      return {
+        kind: 'never' as const,
+        text: t('vault.backup.statusNever'),
+      };
+    }
+
+    const parsedTime = Date.parse(lastBackupAt);
+    const formattedDate = (() => {
+      try {
+        return new Date(parsedTime).toLocaleDateString(
+          locale === 'pl' ? 'pl-PL' : 'de-DE',
+          { day: '2-digit', month: '2-digit', year: 'numeric' },
+        );
+      } catch {
+        return lastBackupAt.slice(0, 10);
+      }
+    })();
+
+    const isOverdue = Date.now() - parsedTime > THIRTY_DAYS_MS;
+    if (isOverdue) {
+      return {
+        kind: 'overdue' as const,
+        text: `${t('vault.backup.statusOverdue')} ${formattedDate}`,
+      };
+    }
+
+    return {
+      kind: 'recent' as const,
+      text: `${t('vault.backup.statusRecent')} ${formattedDate}`,
+    };
   })();
 
   const handleRefresh = async () => {
@@ -235,6 +299,9 @@ export default function VaultModule() {
   const handleBackup = (format: 'json' | 'csv') => {
     triggerHaptic('light');
     downloadHouseholdBackup(format, status, session.mode, locale);
+    const nowIso = new Date().toISOString();
+    writeLastBackupAt(nowIso);
+    setLastBackupAt(nowIso);
   };
 
   return (
@@ -569,6 +636,18 @@ export default function VaultModule() {
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
             {t('vault.backup.hint')}
           </p>
+
+          <div
+            className={[
+              'mt-3 flex items-center gap-2 rounded-2xl px-3 py-2 text-xs font-medium',
+              backupStatus.kind === 'recent'
+                ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                : 'bg-amber-500/15 text-amber-800 dark:text-amber-200',
+            ].join(' ')}
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{backupStatus.text}</span>
+          </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
