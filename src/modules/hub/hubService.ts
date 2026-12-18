@@ -12,6 +12,7 @@ import {
   type InventoryBoxRecord,
 } from '../inventory/inventoryService';
 import type { SavedReceiptRecord } from '../receipts/receiptsService';
+import type { MeterReadingRecord } from './meterService';
 
 export interface ShoppingItemRecord {
   id: string;
@@ -39,6 +40,7 @@ export interface InstantSearchResult {
   boxHits: InstantBoxHit[];
   receiptHits: InstantReceiptHit[];
   applianceHits: ApplianceRecord[];
+  meterHits: MeterReadingRecord[];
 }
 
 export interface FrequentSuggestion {
@@ -610,15 +612,23 @@ const ROOM_SEARCH_TERMS: Record<ApplianceRecord['roomZone'], string> = {
   garden: 'garden garten garage ogrod garaz',
 };
 
+const METER_SEARCH_TERMS: Record<MeterReadingRecord['meterType'], string> = {
+  electricity: 'electricity strom prad kwh zahler zaehler licznik',
+  gas: 'gas gaz m3 zahler zaehler licznik',
+  water: 'water wasser woda m3 zahler zaehler licznik',
+  heating: 'heating heizung warme waerme ogrzewanie cieplo kwh zahler zaehler licznik',
+};
+
 export function searchHouseholdInstant(
   query: string,
   boxes: InventoryBoxRecord[],
   receipts: SavedReceiptRecord[],
   appliances: ApplianceRecord[] = [],
+  meters: MeterReadingRecord[] = [],
 ): InstantSearchResult {
   const foldedQuery = normalizeFold(query);
   if (!foldedQuery) {
-    return { boxHits: [], receiptHits: [], applianceHits: [] };
+    return { boxHits: [], receiptHits: [], applianceHits: [], meterHits: [] };
   }
 
   const tokens = foldedQuery.split(/\s+/).filter(Boolean);
@@ -713,10 +723,34 @@ export function searchHouseholdInstant(
     }
   }
 
+  const meterHits: MeterReadingRecord[] = [];
+  const seenMeterTypes = new Set<string>();
+  for (const meter of meters) {
+    const meterText = normalizeFold(
+      [
+        METER_SEARCH_TERMS[meter.meterType],
+        meter.meterNumber,
+        String(meter.readingValue),
+        meter.unit,
+        meter.readingDate,
+        meter.notes,
+      ].join(' '),
+    );
+
+    if (
+      tokens.every((tok) => meterText.includes(tok)) &&
+      !seenMeterTypes.has(meter.meterType)
+    ) {
+      seenMeterTypes.add(meter.meterType);
+      meterHits.push(meter);
+    }
+  }
+
   return {
     boxHits: boxHits.slice(0, 8),
     receiptHits: receiptHits.slice(0, 6),
     applianceHits: applianceHits.slice(0, 6),
+    meterHits: meterHits.slice(0, 4),
   };
 }
 
@@ -726,6 +760,7 @@ export async function askHouseholdAssistant(params: {
   boxes: InventoryBoxRecord[];
   receipts: SavedReceiptRecord[];
   appliances?: ApplianceRecord[];
+  meters?: MeterReadingRecord[];
 }): Promise<string> {
   const cleanQuery = params.query.trim();
   if (!cleanQuery) {
@@ -734,10 +769,10 @@ export async function askHouseholdAssistant(params: {
 
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
   const systemInstruction = [
-    'You are DomIQ Household Assistant. Answer questions about where tools/items are stored in basement/garage/home boxes, who borrowed items, appliance models/serials/warranties, or when something was bought on recent receipts.',
+    'You are DomIQ Household Assistant. Answer questions about where tools/items are stored in basement/garage/home boxes, who borrowed items, appliance models/serials/warranties, utility meter readings (electricity, gas, water, heating), or when something was bought on recent receipts.',
     `Respond concisely and clearly in ${languageLabel} using plain text (max 4 short sentences).`,
-    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), mention the exact Box Code, appliance model, or receipt date.',
-    'If the answer is not in the provided inventory, appliance, or receipt data, say so honestly.',
+    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), mention the exact Box Code, appliance model, meter value, or receipt date.',
+    'If the answer is not in the provided inventory, appliance, meter, or receipt data, say so honestly.',
   ].join('\n');
 
   const boxSummary = params.boxes.slice(0, 35).map((box) => {
@@ -761,6 +796,10 @@ export async function askHouseholdAssistant(params: {
     return `${a.nameDe} / ${a.namePl} | ${a.brand} ${a.modelNumber} | S/N:${a.serialNumber || '-'} | room=${a.roomZone} | merchant=${a.merchant || '-'} | purchased=${a.purchaseDate || '-'} | ${warrantyTag}${a.notes ? ` | ${a.notes}` : ''}`;
   });
 
+  const meterSummary = (params.meters ?? []).slice(0, 24).map((m) => {
+    return `${m.readingDate} | ${m.meterType} (${m.meterNumber || '-'}): ${m.readingValue} ${m.unit}${m.notes ? ` | ${m.notes}` : ''}`;
+  });
+
   const receiptSummary = params.receipts.slice(0, 20).map((r) => {
     const itemsText = r.items
       .slice(0, 15)
@@ -775,6 +814,9 @@ export async function askHouseholdAssistant(params: {
     '',
     'APPLIANCES & WARRANTIES:',
     applianceSummary.length > 0 ? applianceSummary.join('\n') : '(none)',
+    '',
+    'UTILITY METER READINGS:',
+    meterSummary.length > 0 ? meterSummary.join('\n') : '(none)',
     '',
     'RECENT RECEIPTS:',
     receiptSummary.length > 0 ? receiptSummary.join('\n') : '(none)',
