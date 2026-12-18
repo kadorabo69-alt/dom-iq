@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Share2,
+  ShieldCheck,
   ShoppingCart,
   Sparkles,
   Trash2,
@@ -29,6 +30,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../i18n/I18nContext';
 import { GeminiRouterError } from '../../lib/ai/geminiRouter';
 import { triggerHaptic } from '../../lib/haptics';
+import {
+  computeWarrantyStatus,
+  loadAppliances,
+  type ApplianceRecord,
+} from '../diagnostics/applianceService';
 import {
   loadInventoryBoxes,
   type InventoryBoxRecord,
@@ -65,6 +71,7 @@ export default function HubModule() {
 
   const [boxes, setBoxes] = useState<InventoryBoxRecord[]>([]);
   const [receipts, setReceipts] = useState<SavedReceiptRecord[]>([]);
+  const [appliances, setAppliances] = useState<ApplianceRecord[]>([]);
   const [shoppingItems, setShoppingItems] = useState<ShoppingItemRecord[]>([]);
   const [isRefreshingShop, setIsRefreshingShop] = useState(false);
 
@@ -85,27 +92,33 @@ export default function HubModule() {
   const [translateError, setTranslateError] = useState<string | null>(null);
 
   const refreshAllData = useCallback(async () => {
-    const [loadedBoxes, loadedReceipts, loadedShop] = await Promise.all([
-      loadInventoryBoxes(session.householdId),
-      fetchReceipts(session.householdId),
-      loadShoppingItems(session.householdId),
-    ]);
+    const [loadedBoxes, loadedReceipts, loadedAppliances, loadedShop] =
+      await Promise.all([
+        loadInventoryBoxes(session.householdId),
+        fetchReceipts(session.householdId),
+        loadAppliances(session.householdId),
+        loadShoppingItems(session.householdId),
+      ]);
     setBoxes(loadedBoxes);
     setReceipts(loadedReceipts);
+    setAppliances(loadedAppliances);
     setShoppingItems(loadedShop);
   }, [session.householdId]);
 
   useEffect(() => {
     let active = true;
     async function init() {
-      const [loadedBoxes, loadedReceipts, loadedShop] = await Promise.all([
-        loadInventoryBoxes(session.householdId),
-        fetchReceipts(session.householdId),
-        loadShoppingItems(session.householdId),
-      ]);
+      const [loadedBoxes, loadedReceipts, loadedAppliances, loadedShop] =
+        await Promise.all([
+          loadInventoryBoxes(session.householdId),
+          fetchReceipts(session.householdId),
+          loadAppliances(session.householdId),
+          loadShoppingItems(session.householdId),
+        ]);
       if (active) {
         setBoxes(loadedBoxes);
         setReceipts(loadedReceipts);
+        setAppliances(loadedAppliances);
         setShoppingItems(loadedShop);
       }
     }
@@ -132,8 +145,8 @@ export default function HubModule() {
   }, [refreshAllData]);
 
   const instantResult = useMemo(
-    () => searchHouseholdInstant(askQuery, boxes, receipts),
-    [askQuery, boxes, receipts],
+    () => searchHouseholdInstant(askQuery, boxes, receipts, appliances),
+    [askQuery, boxes, receipts, appliances],
   );
 
   const openItems = useMemo(
@@ -207,6 +220,7 @@ export default function HubModule() {
         locale,
         boxes,
         receipts,
+        appliances,
       });
       setAiAnswer(answer);
       triggerHaptic('success');
@@ -339,7 +353,9 @@ export default function HubModule() {
   ];
 
   const hasInstantHits =
-    instantResult.boxHits.length > 0 || instantResult.receiptHits.length > 0;
+    instantResult.boxHits.length > 0 ||
+    instantResult.applianceHits.length > 0 ||
+    instantResult.receiptHits.length > 0;
 
   return (
     <section className="space-y-4">
@@ -473,7 +489,10 @@ export default function HubModule() {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <Package className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                          <Package
+                            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
                           <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-zinc-100 dark:text-zinc-900">
                             {box.boxCode}
                           </span>
@@ -495,6 +514,57 @@ export default function HubModule() {
                   );
                 })}
 
+                {instantResult.applianceHits.map((appliance) => {
+                  const deviceName =
+                    locale === 'pl' ? appliance.namePl : appliance.nameDe;
+                  const warranty = computeWarrantyStatus(
+                    appliance.purchaseDate,
+                    appliance.warrantyMonths,
+                  );
+                  const subtitle = [
+                    appliance.brand,
+                    appliance.modelNumber,
+                    warranty.expiresOn
+                      ? `${t('appliances.untilLabel')} ${warranty.expiresOn}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <button
+                      key={appliance.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        navigate('/diagnostics?tab=appliances');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-2xl border border-zinc-200/70 bg-zinc-50/80 px-3 py-2.5 text-left transition active:scale-[0.99] dark:border-zinc-800 dark:bg-zinc-800/50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck
+                            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {deviceName}
+                          </span>
+                        </div>
+                        {subtitle && (
+                          <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {subtitle}
+                          </p>
+                        )}
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        <span>{t('hub.ask.openAppliances')}</span>
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                    </button>
+                  );
+                })}
+
                 {instantResult.receiptHits.map(({ receipt, matchedItemNames }) => (
                   <button
                     key={receipt.id}
@@ -507,7 +577,10 @@ export default function HubModule() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <Receipt className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                        <Receipt
+                          className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                          aria-hidden="true"
+                        />
                         <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                           {receipt.merchant} ({receipt.receiptDate})
                         </span>
@@ -537,7 +610,10 @@ export default function HubModule() {
       <div className="rounded-3xl border border-zinc-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/70">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ShoppingCart className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <ShoppingCart
+              className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
             <h2 className="text-base font-semibold tracking-tight">
               {t('hub.shop.title')}
             </h2>
@@ -616,7 +692,10 @@ export default function HubModule() {
                     onClick={() => void handleAddSuggestion(s)}
                     className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-700 transition active:scale-95 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                   >
-                    <Plus className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <Plus
+                      className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
                     <span>{label}</span>
                   </button>
                 );

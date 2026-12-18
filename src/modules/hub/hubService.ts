@@ -2,6 +2,10 @@ import type { Locale } from '../../i18n/dictionaries';
 import { parseJsonFromAi, routeGeminiRequest } from '../../lib/ai/geminiRouter';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 import {
+  computeWarrantyStatus,
+  type ApplianceRecord,
+} from '../diagnostics/applianceService';
+import {
   createUuid,
   isUuid,
   matchesInventorySearch,
@@ -34,6 +38,7 @@ export interface InstantReceiptHit {
 export interface InstantSearchResult {
   boxHits: InstantBoxHit[];
   receiptHits: InstantReceiptHit[];
+  applianceHits: ApplianceRecord[];
 }
 
 export interface FrequentSuggestion {
@@ -588,19 +593,40 @@ const BORROWED_KEYWORDS = [
   'borrowed',
 ] as const;
 
+const WARRANTY_KEYWORDS = [
+  'garantie',
+  'gwarancja',
+  'warranty',
+  'seriennummer',
+  'modell',
+  'model',
+] as const;
+
+const ROOM_SEARCH_TERMS: Record<ApplianceRecord['roomZone'], string> = {
+  kitchen: 'kitchen kuche kuchnia',
+  bathroom: 'bathroom bad waschkuche lazienka pralnia',
+  living: 'living wohnbereich salon pokoj',
+  workshop: 'workshop keller werkstatt piwnica warsztat',
+  garden: 'garden garten garage ogrod garaz',
+};
+
 export function searchHouseholdInstant(
   query: string,
   boxes: InventoryBoxRecord[],
   receipts: SavedReceiptRecord[],
+  appliances: ApplianceRecord[] = [],
 ): InstantSearchResult {
   const foldedQuery = normalizeFold(query);
   if (!foldedQuery) {
-    return { boxHits: [], receiptHits: [] };
+    return { boxHits: [], receiptHits: [], applianceHits: [] };
   }
 
   const tokens = foldedQuery.split(/\s+/).filter(Boolean);
   const asksBorrowed = tokens.some((tok) =>
     BORROWED_KEYWORDS.some((kw) => kw.includes(tok) || tok.includes(kw)),
+  );
+  const asksWarranty = tokens.some((tok) =>
+    WARRANTY_KEYWORDS.some((kw) => kw.includes(tok) || tok.includes(kw)),
   );
 
   const boxHits: InstantBoxHit[] = [];
@@ -657,9 +683,40 @@ export function searchHouseholdInstant(
     }
   }
 
+  const applianceHits: ApplianceRecord[] = [];
+  for (const appliance of appliances) {
+    const warranty = computeWarrantyStatus(
+      appliance.purchaseDate,
+      appliance.warrantyMonths,
+    );
+
+    if (asksWarranty && (warranty.status === 'active' || warranty.status === 'expiring')) {
+      applianceHits.push(appliance);
+      continue;
+    }
+
+    const applianceText = normalizeFold(
+      [
+        appliance.nameDe,
+        appliance.namePl,
+        appliance.brand,
+        appliance.modelNumber,
+        appliance.serialNumber,
+        appliance.merchant,
+        appliance.notes,
+        ROOM_SEARCH_TERMS[appliance.roomZone],
+      ].join(' '),
+    );
+
+    if (tokens.every((tok) => applianceText.includes(tok))) {
+      applianceHits.push(appliance);
+    }
+  }
+
   return {
     boxHits: boxHits.slice(0, 8),
     receiptHits: receiptHits.slice(0, 6),
+    applianceHits: applianceHits.slice(0, 6),
   };
 }
 
@@ -668,6 +725,7 @@ export async function askHouseholdAssistant(params: {
   locale: Locale;
   boxes: InventoryBoxRecord[];
   receipts: SavedReceiptRecord[];
+  appliances?: ApplianceRecord[];
 }): Promise<string> {
   const cleanQuery = params.query.trim();
   if (!cleanQuery) {
@@ -676,10 +734,10 @@ export async function askHouseholdAssistant(params: {
 
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
   const systemInstruction = [
-    'You are DomIQ Household Assistant. Answer questions about where tools/items are stored in basement/garage/home boxes, who borrowed items, or when something was bought on recent receipts.',
+    'You are DomIQ Household Assistant. Answer questions about where tools/items are stored in basement/garage/home boxes, who borrowed items, appliance models/serials/warranties, or when something was bought on recent receipts.',
     `Respond concisely and clearly in ${languageLabel} using plain text (max 4 short sentences).`,
-    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), mention the exact Box Code and zone.',
-    'If the answer is not in the provided inventory or receipt data, say so honestly.',
+    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), mention the exact Box Code, appliance model, or receipt date.',
+    'If the answer is not in the provided inventory, appliance, or receipt data, say so honestly.',
   ].join('\n');
 
   const boxSummary = params.boxes.slice(0, 35).map((box) => {
@@ -695,6 +753,14 @@ export async function askHouseholdAssistant(params: {
     return `[${box.boxCode} | ${box.locationZone}] ${box.titleDe} / ${box.titlePl}: ${itemsText}`;
   });
 
+  const applianceSummary = (params.appliances ?? []).slice(0, 30).map((a) => {
+    const warranty = computeWarrantyStatus(a.purchaseDate, a.warrantyMonths);
+    const warrantyTag = warranty.expiresOn
+      ? `warranty=${warranty.status} until ${warranty.expiresOn}`
+      : `warranty=${warranty.status}`;
+    return `${a.nameDe} / ${a.namePl} | ${a.brand} ${a.modelNumber} | S/N:${a.serialNumber || '-'} | room=${a.roomZone} | merchant=${a.merchant || '-'} | purchased=${a.purchaseDate || '-'} | ${warrantyTag}${a.notes ? ` | ${a.notes}` : ''}`;
+  });
+
   const receiptSummary = params.receipts.slice(0, 20).map((r) => {
     const itemsText = r.items
       .slice(0, 15)
@@ -706,6 +772,9 @@ export async function askHouseholdAssistant(params: {
   const contextText = [
     'INVENTORY BOXES:',
     boxSummary.length > 0 ? boxSummary.join('\n') : '(none)',
+    '',
+    'APPLIANCES & WARRANTIES:',
+    applianceSummary.length > 0 ? applianceSummary.join('\n') : '(none)',
     '',
     'RECENT RECEIPTS:',
     receiptSummary.length > 0 ? receiptSummary.join('\n') : '(none)',
