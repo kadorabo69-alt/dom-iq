@@ -135,3 +135,73 @@ export async function compressFilesForAi(
 
   return results;
 }
+
+export async function createBoxMicroThumbnail(
+  sourcePreviewUrl: string,
+  maxDimension = 220,
+  quality = 0.68,
+): Promise<string> {
+  if (!sourcePreviewUrl) {
+    return '';
+  }
+
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    const img = await decodeImageFromUrl(sourcePreviewUrl);
+    const srcWidth = img.naturalWidth || img.width;
+    const srcHeight = img.naturalHeight || img.height;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      return '';
+    }
+
+    const longestEdge = Math.max(srcWidth, srcHeight);
+    const scale = longestEdge > maxDimension ? maxDimension / longestEdge : 1;
+    const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+    const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+    canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return '';
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    let encodedBlob = await canvasToBlob(canvas, 'image/webp', quality);
+    let dataUrl = '';
+
+    if (encodedBlob && encodedBlob.type === 'image/webp') {
+      dataUrl = await blobToDataUrl(encodedBlob);
+    }
+
+    if (!dataUrl || dataUrl.length > 24000) {
+      encodedBlob = await canvasToBlob(canvas, 'image/jpeg', 0.7);
+      if (encodedBlob) {
+        const jpegDataUrl = await blobToDataUrl(encodedBlob);
+        if (jpegDataUrl.length <= 24000) {
+          return jpegDataUrl;
+        }
+        const best =
+          dataUrl && dataUrl.length < jpegDataUrl.length ? dataUrl : jpegDataUrl;
+        return best.length <= 40000 ? best : '';
+      }
+      return dataUrl.length > 0 && dataUrl.length <= 40000 ? dataUrl : '';
+    }
+
+    return dataUrl;
+  } catch {
+    return '';
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}

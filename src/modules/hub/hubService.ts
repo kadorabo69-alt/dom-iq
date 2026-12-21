@@ -237,6 +237,70 @@ function resolveBilingualInput(
   };
 }
 
+async function persistNewShoppingItem(params: {
+  nameDe: string;
+  namePl: string;
+  quantity: string;
+  category: string;
+  householdId: string | null;
+}): Promise<ShoppingItemRecord> {
+  const now = new Date().toISOString();
+  const localItem: ShoppingItemRecord = {
+    id: createUuid(),
+    nameDe: params.nameDe,
+    namePl: params.namePl,
+    quantity: params.quantity.trim() || '1x',
+    category: params.category || 'other',
+    checked: false,
+    updatedAt: now,
+    createdAt: now,
+    syncedToCloud: false,
+  };
+
+  const current = readShoppingCache();
+  writeShoppingCache([localItem, ...current]);
+
+  if (!params.householdId || navigator.onLine === false) {
+    return localItem;
+  }
+
+  try {
+    const session = await ensureAnonymousSession();
+    const { data, error } = await supabase
+      .from('household_shopping_items')
+      .upsert(
+        {
+          id: localItem.id,
+          household_id: params.householdId,
+          created_by: session.user.id,
+          name_de: localItem.nameDe,
+          name_pl: localItem.namePl,
+          quantity: localItem.quantity,
+          category: localItem.category,
+          checked: localItem.checked,
+          updated_at: localItem.updatedAt,
+          created_at: localItem.createdAt,
+        },
+        { onConflict: 'id' },
+      )
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return localItem;
+    }
+
+    const synced = mapSupabaseShoppingRow(data as SupabaseShoppingRow);
+    const updated = readShoppingCache().map((entry) =>
+      entry.id === localItem.id ? synced : entry,
+    );
+    writeShoppingCache(updated);
+    return synced;
+  } catch {
+    return localItem;
+  }
+}
+
 export async function loadShoppingItems(
   householdId: string | null,
 ): Promise<ShoppingItemRecord[]> {
@@ -308,61 +372,37 @@ export async function addShoppingItem(params: {
   }
 
   const resolved = resolveBilingualInput(cleanName, params.locale);
-  const now = new Date().toISOString();
-  const localItem: ShoppingItemRecord = {
-    id: createUuid(),
+  return persistNewShoppingItem({
     nameDe: resolved.nameDe,
     namePl: resolved.namePl,
-    quantity: params.quantity.trim() || '1x',
+    quantity: params.quantity,
     category: resolved.category,
-    checked: false,
-    updatedAt: now,
-    createdAt: now,
-    syncedToCloud: false,
-  };
+    householdId: params.householdId,
+  });
+}
 
-  const current = readShoppingCache();
-  writeShoppingCache([localItem, ...current]);
-
-  if (!params.householdId || navigator.onLine === false) {
-    return localItem;
+export async function addBilingualItemFromInventory(params: {
+  nameDe: string;
+  namePl: string;
+  quantity?: string;
+  householdId: string | null;
+}): Promise<ShoppingItemRecord> {
+  const cleanDe = params.nameDe.trim() || params.namePl.trim();
+  const cleanPl = params.namePl.trim() || params.nameDe.trim();
+  if (!cleanDe && !cleanPl) {
+    throw new Error('Shopping item name must not be empty');
   }
 
-  try {
-    const session = await ensureAnonymousSession();
-    const { data, error } = await supabase
-      .from('household_shopping_items')
-      .upsert(
-        {
-          id: localItem.id,
-          household_id: params.householdId,
-          created_by: session.user.id,
-          name_de: localItem.nameDe,
-          name_pl: localItem.namePl,
-          quantity: localItem.quantity,
-          category: localItem.category,
-          checked: localItem.checked,
-          updated_at: localItem.updatedAt,
-          created_at: localItem.createdAt,
-        },
-        { onConflict: 'id' },
-      )
-      .select('*')
-      .single();
+  const fromDict =
+    resolvePairFromDictionary(cleanDe) ?? resolvePairFromDictionary(cleanPl);
 
-    if (error || !data) {
-      return localItem;
-    }
-
-    const synced = mapSupabaseShoppingRow(data as SupabaseShoppingRow);
-    const updated = readShoppingCache().map((entry) =>
-      entry.id === localItem.id ? synced : entry,
-    );
-    writeShoppingCache(updated);
-    return synced;
-  } catch {
-    return localItem;
-  }
+  return persistNewShoppingItem({
+    nameDe: cleanDe,
+    namePl: cleanPl,
+    quantity: params.quantity?.trim() || '1x',
+    category: fromDict ? fromDict.category : 'other',
+    householdId: params.householdId,
+  });
 }
 
 export async function toggleShoppingItem(
@@ -771,7 +811,7 @@ export async function askHouseholdAssistant(params: {
   const systemInstruction = [
     'You are DomIQ Household Assistant. Answer questions about where tools/items are stored in basement/garage/home boxes, who borrowed items, appliance models/serials/warranties, utility meter readings (electricity, gas, water, heating), or when something was bought on recent receipts.',
     `Respond concisely and clearly in ${languageLabel} using plain text (max 4 short sentences).`,
-    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), mention the exact Box Code, appliance model, meter value, or receipt date.',
+    'If an item matches via German/Polish translation or synonym (e.g. Akkuschrauber = Wkrętarka), ALWAYS state the exact Box Code AND the exact shelf/drawer position (shelfLabel, if present), or the appliance model, meter value, or receipt date.',
     'If the answer is not in the provided inventory, appliance, meter, or receipt data, say so honestly.',
   ].join('\n');
 
@@ -785,7 +825,9 @@ export async function askHouseholdAssistant(params: {
         return `${item.nameDe}/${item.namePl} (${item.quantity})${borrowTag}`;
       })
       .join('; ');
-    return `[${box.boxCode} | ${box.locationZone}] ${box.titleDe} / ${box.titlePl}: ${itemsText}`;
+    const shelf = (box.shelfLabel ?? '').trim();
+    const shelfPart = shelf ? ` | ${shelf}` : '';
+    return `[${box.boxCode} | ${box.locationZone}${shelfPart}] ${box.titleDe} / ${box.titlePl}: ${itemsText}`;
   });
 
   const applianceSummary = (params.appliances ?? []).slice(0, 30).map((a) => {

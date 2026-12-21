@@ -4,7 +4,10 @@ import {
   routeGeminiRequest,
   type GeminiPart,
 } from '../../lib/ai/geminiRouter';
-import type { CompressedImageResult } from '../../lib/media/imageCompressor';
+import {
+  createBoxMicroThumbnail,
+  type CompressedImageResult,
+} from '../../lib/media/imageCompressor';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 
 export type InventoryZone = 'basement' | 'garage' | 'attic' | 'shed' | 'home';
@@ -24,6 +27,8 @@ export interface InventoryBoxRecord {
   id: string;
   boxCode: string;
   locationZone: InventoryZone;
+  shelfLabel: string;
+  thumbDataUrl: string;
   titleDe: string;
   titlePl: string;
   notes: string;
@@ -48,12 +53,18 @@ interface RawBoxAiPayload {
   items?: unknown;
 }
 
+interface RawAppendItemsAiPayload {
+  items?: unknown;
+}
+
 interface SupabaseInventoryRow {
   id: string;
   household_id: string;
   created_by: string;
   box_code: string;
   location_zone: string;
+  shelf_label?: string;
+  thumb_data_url?: string;
   title_de: string;
   title_pl: string;
   notes: string;
@@ -66,6 +77,7 @@ const DB_NAME = 'domiq-inventory-db';
 const DB_VERSION = 1;
 const BOXES_STORE = 'boxes';
 const OUTBOX_STORE = 'sync-outbox';
+const MAX_THUMB_DATA_URL_LENGTH = 40000;
 
 const VALID_ZONES = new Set<InventoryZone>([
   'basement',
@@ -115,6 +127,18 @@ function asTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function sanitizeThumbDataUrl(value: unknown): string {
+  const clean = asTrimmedString(value);
+  if (
+    !clean ||
+    clean.length > MAX_THUMB_DATA_URL_LENGTH ||
+    !clean.startsWith('data:image/')
+  ) {
+    return '';
+  }
+  return clean;
+}
+
 function normalizeZone(value: unknown): InventoryZone {
   const str = asTrimmedString(value) as InventoryZone;
   return VALID_ZONES.has(str) ? str : 'basement';
@@ -162,6 +186,23 @@ function normalizeItems(rawItems: unknown): InventoryItem[] {
     });
   }
   return result;
+}
+
+function normalizeBoxRecord(raw: InventoryBoxRecord): InventoryBoxRecord {
+  return {
+    ...raw,
+    shelfLabel: asTrimmedString(raw.shelfLabel),
+    thumbDataUrl: sanitizeThumbDataUrl(raw.thumbDataUrl),
+  };
+}
+
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
 }
 
 export async function analyzeBoxPhoto(params: {
@@ -259,10 +300,120 @@ export async function analyzeBoxPhoto(params: {
   return {
     boxCode,
     locationZone: params.locationZone,
+    shelfLabel: '',
+    thumbDataUrl: '',
     titleDe,
     titlePl,
     notes: asTrimmedString(parsed.notes),
     items: normalizeItems(parsed.items),
+  };
+}
+
+export async function appendBoxPhotoItems(params: {
+  locale: Locale;
+  images: ReadonlyArray<CompressedImageResult>;
+  existingBox: InventoryBoxRecord;
+}): Promise<{ addedItems: Array<InventoryItem>; updatedThumbDataUrl?: string }> {
+  if (params.images.length === 0) {
+    throw new Error('At least one photo is required to append box items');
+  }
+
+  const existingListSummary =
+    params.existingBox.items.length > 0
+      ? params.existingBox.items
+          .map((item) => `- ${item.nameDe} / ${item.namePl}`)
+          .join('\n')
+      : '(currently empty)';
+
+  const systemInstruction = [
+    'You are DomIQ Forensic Inventory Delta Tagger comparing new photos of a storage box or drawer against its existing inventory list.',
+    'SYSTEMATIC 5-ZONE SPATIAL SCAN PROTOCOL:',
+    '- Mentally divide every attached photo into 5 spatial zones (Top-Left, Top-Right, Center, Bottom-Left, Bottom-Right) including corners, dividers, transparent bags, and small accessories.',
+    '- Carefully compare every visible object against the existing box items list provided by the user.',
+    '- Return ONLY newly visible items that are NOT already present in the existing box list (do NOT repeat existing items, even under a synonym or slightly different phrasing).',
+    '- Generate BOTH German (nameDe) and Polish (namePl) names plus 2 to 4 concise tags in tagsDe and tagsPl for each new item.',
+    'Return ONLY a single valid JSON object matching this exact schema (no markdown, no explanation):',
+    '{',
+    '  "items": [',
+    '    {',
+    '      "nameDe": string,',
+    '      "namePl": string,',
+    '      "quantity": string,',
+    '      "tagsDe": string[],',
+    '      "tagsPl": string[]',
+    '    }',
+    '  ]',
+    '}',
+    '- If no genuinely new items are visible, return { "items": [] }.',
+  ].join('\n');
+
+  const inlineImageParts: GeminiPart[] = params.images.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
+
+  const photoLabel = `${params.images.length} photo${params.images.length === 1 ? '' : 's'}`;
+  const userText = [
+    `Box: ${params.existingBox.boxCode} (${params.existingBox.titleDe} / ${params.existingBox.titlePl}).`,
+    `Attached: ${photoLabel}.`,
+    'Existing items already recorded in this box (DO NOT include these again):',
+    existingListSummary,
+    'Scan all 5 spatial zones across all attached photos and return ONLY newly visible items in JSON.',
+  ].join('\n');
+
+  const response = await routeGeminiRequest({
+    module: 'inventory',
+    locale: params.locale,
+    systemInstruction,
+    contents: [
+      {
+        role: 'user',
+        parts: [...inlineImageParts, { text: userText }],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      maxOutputTokens: 4096,
+    },
+  });
+
+  const parsed = parseJsonFromAi<RawAppendItemsAiPayload>(response.text);
+  const candidateItems = normalizeItems(parsed.items);
+
+  const existingKeys = new Set<string>();
+  for (const existing of params.existingBox.items) {
+    const deKey = normalizeSearchText(existing.nameDe);
+    const plKey = normalizeSearchText(existing.namePl);
+    if (deKey) existingKeys.add(deKey);
+    if (plKey) existingKeys.add(plKey);
+  }
+
+  const addedItems: Array<InventoryItem> = [];
+  for (const item of candidateItems) {
+    const deKey = normalizeSearchText(item.nameDe);
+    const plKey = normalizeSearchText(item.namePl);
+    if ((deKey && existingKeys.has(deKey)) || (plKey && existingKeys.has(plKey))) {
+      continue;
+    }
+    if (deKey) existingKeys.add(deKey);
+    if (plKey) existingKeys.add(plKey);
+    addedItems.push(item);
+  }
+
+  let updatedThumbDataUrl: string | undefined;
+  const firstPhoto = params.images.at(0);
+  if (!sanitizeThumbDataUrl(params.existingBox.thumbDataUrl) && firstPhoto) {
+    const generated = await createBoxMicroThumbnail(firstPhoto.previewUrl);
+    if (generated) {
+      updatedThumbDataUrl = generated;
+    }
+  }
+
+  return {
+    addedItems,
+    ...(updatedThumbDataUrl ? { updatedThumbDataUrl } : {}),
   };
 }
 
@@ -315,21 +466,22 @@ async function readAllLocalBoxes(): Promise<InventoryBoxRecord[]> {
     const db = await openInventoryDb();
     try {
       const rows = await idbGetAll<InventoryBoxRecord>(db, BOXES_STORE);
-      return sortBoxes(rows);
+      return sortBoxes(rows.map(normalizeBoxRecord));
     } finally {
       db.close();
     }
   } catch {
-    return sortBoxes(Array.from(memoryBoxesFallback.values()));
+    return sortBoxes(Array.from(memoryBoxesFallback.values()).map(normalizeBoxRecord));
   }
 }
 
 async function putLocalBox(box: InventoryBoxRecord): Promise<void> {
-  memoryBoxesFallback.set(box.id, box);
+  const normalized = normalizeBoxRecord(box);
+  memoryBoxesFallback.set(normalized.id, normalized);
   try {
     const db = await openInventoryDb();
     try {
-      await idbPut(db, BOXES_STORE, box);
+      await idbPut(db, BOXES_STORE, normalized);
     } finally {
       db.close();
     }
@@ -402,6 +554,8 @@ function mapSupabaseRow(row: SupabaseInventoryRow): InventoryBoxRecord {
     id: row.id,
     boxCode: row.box_code,
     locationZone: normalizeZone(row.location_zone),
+    shelfLabel: asTrimmedString(row.shelf_label),
+    thumbDataUrl: sanitizeThumbDataUrl(row.thumb_data_url),
     titleDe: row.title_de,
     titlePl: row.title_pl,
     notes: row.notes ?? '',
@@ -427,6 +581,8 @@ async function pushBoxUpsertToSupabase(
           created_by: session.user.id,
           box_code: box.boxCode,
           location_zone: box.locationZone,
+          shelf_label: box.shelfLabel,
+          thumb_data_url: box.thumbDataUrl,
           title_de: box.titleDe,
           title_pl: box.titlePl,
           notes: box.notes,
@@ -476,10 +632,11 @@ export async function flushInventoryOutbox(
   let flushed = 0;
   for (const mutation of queue) {
     if (mutation.op === 'upsert' && mutation.box) {
-      const ok = await pushBoxUpsertToSupabase(mutation.box, householdId);
+      const normalized = normalizeBoxRecord(mutation.box);
+      const ok = await pushBoxUpsertToSupabase(normalized, householdId);
       if (ok) {
         await removeOutbox(mutation.id);
-        await putLocalBox({ ...mutation.box, pendingSync: false });
+        await putLocalBox({ ...normalized, pendingSync: false });
         flushed += 1;
       }
     } else if (mutation.op === 'delete') {
@@ -524,7 +681,7 @@ export async function loadInventoryBoxes(
     const pendingUpserts = new Map<string, InventoryBoxRecord>();
     for (const m of outboxAfterFlush) {
       if (m.op === 'upsert' && m.box) {
-        pendingUpserts.set(m.id, m.box);
+        pendingUpserts.set(m.id, normalizeBoxRecord(m.box));
       }
     }
 
@@ -568,6 +725,8 @@ export async function saveInventoryBox(
     id: validId,
     boxCode: box.boxCode.trim() || ZONE_PREFIXES[box.locationZone],
     locationZone: normalizeZone(box.locationZone),
+    shelfLabel: (box.shelfLabel ?? '').trim(),
+    thumbDataUrl: sanitizeThumbDataUrl(box.thumbDataUrl),
     titleDe: box.titleDe.trim() || `Box ${box.boxCode}`,
     titlePl: box.titlePl.trim() || `Pudełko ${box.boxCode}`,
     notes: box.notes.trim(),
@@ -628,15 +787,6 @@ export async function deleteInventoryBox(
   });
 }
 
-function normalizeSearchText(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/ł/g, 'l')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-}
-
 export function matchesInventorySearch(
   box: InventoryBoxRecord,
   query: string,
@@ -650,6 +800,7 @@ export function matchesInventorySearch(
   const boxMetaHaystack = normalizeSearchText(
     [
       box.boxCode,
+      box.shelfLabel ?? '',
       box.titleDe,
       box.titlePl,
       box.notes,

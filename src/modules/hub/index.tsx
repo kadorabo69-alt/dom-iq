@@ -11,6 +11,7 @@ import {
   Home,
   ImagePlus,
   Languages,
+  MapPin,
   Package,
   Plus,
   Receipt,
@@ -753,6 +754,7 @@ export default function HubModule() {
               <div className="space-y-2">
                 {instantResult.boxHits.map(({ box, matchedItemLabels }) => {
                   const boxTitle = locale === 'pl' ? box.titlePl : box.titleDe;
+                  const shelfLabel = (box.shelfLabel ?? '').trim();
                   return (
                     <button
                       key={box.id}
@@ -761,14 +763,23 @@ export default function HubModule() {
                         triggerHaptic('light');
                         navigate(`/inventory?box=${encodeURIComponent(box.boxCode)}`);
                       }}
-                      className="flex w-full items-center justify-between gap-2 rounded-2xl border border-zinc-200/70 bg-zinc-50/80 px-3 py-2.5 text-left transition active:scale-[0.99] dark:border-zinc-800 dark:bg-zinc-800/50"
+                      className="flex w-full items-center justify-between gap-2.5 rounded-2xl border border-zinc-200/70 bg-zinc-50/80 px-3 py-2.5 text-left transition active:scale-[0.99] dark:border-zinc-800 dark:bg-zinc-800/50"
                     >
+                      {box.thumbDataUrl && (
+                        <img
+                          src={box.thumbDataUrl}
+                          alt={boxTitle}
+                          className="h-10 w-10 shrink-0 rounded-xl border border-zinc-200 object-cover dark:border-zinc-700"
+                        />
+                      )}
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <Package
-                            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                            aria-hidden="true"
-                          />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!box.thumbDataUrl && (
+                            <Package
+                              className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                              aria-hidden="true"
+                            />
+                          )}
                           <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-zinc-100 dark:text-zinc-900">
                             {box.boxCode}
                           </span>
@@ -776,6 +787,12 @@ export default function HubModule() {
                             {boxTitle}
                           </span>
                         </div>
+                        {shelfLabel && (
+                          <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                            <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{shelfLabel}</span>
+                          </p>
+                        )}
                         {matchedItemLabels.length > 0 && (
                           <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                             {matchedItemLabels.join(' · ')}
