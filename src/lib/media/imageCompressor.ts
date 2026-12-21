@@ -1,3 +1,5 @@
+export const MAX_MULTI_PHOTOS = 3;
+
 export interface CompressedImageResult {
   base64Data: string;
   mimeType: 'image/webp' | 'image/jpeg';
@@ -43,8 +45,8 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 export async function compressImageForAi(
   file: File | Blob,
-  maxDimension = 1024,
-  quality = 0.8,
+  maxDimension = 1920,
+  quality = 0.88,
 ): Promise<CompressedImageResult> {
   const objectUrl = URL.createObjectURL(file);
   let img: HTMLImageElement;
@@ -76,6 +78,8 @@ export async function compressImageForAi(
       throw new Error('Canvas 2D context unavailable');
     }
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
@@ -85,7 +89,8 @@ export async function compressImageForAi(
 
     if (!encodedBlob || encodedBlob.type !== 'image/webp') {
       finalMimeType = 'image/jpeg';
-      encodedBlob = await canvasToBlob(canvas, 'image/jpeg', 0.82);
+      const jpegQuality = Math.min(0.92, Math.max(0.85, quality));
+      encodedBlob = await canvasToBlob(canvas, 'image/jpeg', jpegQuality);
     }
 
     if (!encodedBlob) {
@@ -112,4 +117,21 @@ export async function compressImageForAi(
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+export async function compressFilesForAi(
+  files: FileList | ReadonlyArray<File>,
+  remainingSlots: number,
+  maxDimension = 1920,
+  quality = 0.88,
+): Promise<Array<CompressedImageResult>> {
+  const limitedFiles = Array.from(files).slice(0, Math.max(0, remainingSlots));
+  const results: Array<CompressedImageResult> = [];
+
+  for (const file of limitedFiles) {
+    const compressed = await compressImageForAi(file, maxDimension, quality);
+    results.push(compressed);
+  }
+
+  return results;
 }

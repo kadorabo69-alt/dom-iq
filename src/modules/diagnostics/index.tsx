@@ -35,7 +35,8 @@ import type { TranslationKey } from '../../i18n/dictionaries';
 import { GeminiRouterError } from '../../lib/ai/geminiRouter';
 import { triggerHaptic } from '../../lib/haptics';
 import {
-  compressImageForAi,
+  compressFilesForAi,
+  MAX_MULTI_PHOTOS,
   type CompressedImageResult,
 } from '../../lib/media/imageCompressor';
 import {
@@ -146,7 +147,7 @@ export default function DiagnosticsModule() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [selectedImage, setSelectedImage] = useState<CompressedImageResult | null>(null);
+  const [selectedImages, setSelectedImages] = useState<Array<CompressedImageResult>>([]);
   const [isCompressing, setIsCompressing] = useState(false);
   const [note, setNote] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -173,6 +174,8 @@ export default function DiagnosticsModule() {
   const [applianceFormOpen, setApplianceFormOpen] = useState(false);
   const [applianceDraft, setApplianceDraft] =
     useState<ExtractedApplianceDraft>(EMPTY_APPLIANCE_DRAFT);
+  const [applianceImages, setApplianceImages] = useState<Array<CompressedImageResult>>([]);
+  const [isCompressingAppliance, setIsCompressingAppliance] = useState(false);
   const [warrantyMonthsInput, setWarrantyMonthsInput] = useState('24');
   const [priceInput, setPriceInput] = useState('');
   const [isScanningAppliance, setIsScanningAppliance] = useState(false);
@@ -240,18 +243,28 @@ export default function DiagnosticsModule() {
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const pickedFiles = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (!file) {
+    const remainingSlots = MAX_MULTI_PHOTOS - selectedImages.length;
+    if (pickedFiles.length === 0 || remainingSlots <= 0) {
       return;
     }
 
     setAnalyzeError(null);
     setIsCompressing(true);
     try {
-      const compressed = await compressImageForAi(file, 1024, 0.8);
-      setSelectedImage(compressed);
-      triggerHaptic('light');
+      const compressedList = await compressFilesForAi(
+        pickedFiles,
+        remainingSlots,
+        1920,
+        0.88,
+      );
+      if (compressedList.length > 0) {
+        setSelectedImages((prev) =>
+          [...prev, ...compressedList].slice(0, MAX_MULTI_PHOTOS),
+        );
+        triggerHaptic('light');
+      }
     } catch {
       setAnalyzeError({ message: t('diagnostics.errImage'), isUnauth: false });
     } finally {
@@ -259,15 +272,15 @@ export default function DiagnosticsModule() {
     }
   };
 
-  const handleRemovePhoto = () => {
+  const handleRemovePhotoAt = (index: number) => {
     triggerHaptic('light');
-    setSelectedImage(null);
+    setSelectedImages((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleResetDiagnosis = () => {
     triggerHaptic('light');
     setActiveEntry(null);
-    setSelectedImage(null);
+    setSelectedImages([]);
     setNote('');
     setAnalyzeError(null);
     setQaError(null);
@@ -279,7 +292,7 @@ export default function DiagnosticsModule() {
     event.preventDefault();
     setAnalyzeError(null);
 
-    if (!selectedImage && !note.trim()) {
+    if (selectedImages.length === 0 && !note.trim()) {
       setAnalyzeError({ message: t('diagnostics.inputRequired'), isUnauth: false });
       return;
     }
@@ -290,7 +303,7 @@ export default function DiagnosticsModule() {
     try {
       const response = await analyzeDiagnosticCase({
         locale,
-        image: selectedImage,
+        images: selectedImages,
         userNote: note,
       });
 
@@ -299,7 +312,7 @@ export default function DiagnosticsModule() {
         createdAt: new Date().toISOString(),
         locale,
         userNote: note.trim(),
-        hadPhoto: Boolean(selectedImage),
+        hadPhoto: selectedImages.length > 0,
         result: response.diagnosis,
         checkedSteps: [],
         checkedShopping: [],
@@ -386,7 +399,9 @@ export default function DiagnosticsModule() {
         diagnosis: activeEntry.result,
         qaThread: activeEntry.qaThread,
         question: clean,
-        image: activeEntry.hadPhoto ? selectedImage : null,
+        images: activeEntry.hadPhoto
+          ? selectedImages
+          : new Array<CompressedImageResult>(),
       });
 
       const updated: SavedDiagnosisEntry = {
@@ -421,7 +436,7 @@ export default function DiagnosticsModule() {
   const handleOpenHistory = (entry: SavedDiagnosisEntry) => {
     triggerHaptic('light');
     setActiveEntry(entry);
-    setSelectedImage(null);
+    setSelectedImages([]);
     setAnalyzeError(null);
     setQaError(null);
     setShoppingCopied(false);
@@ -451,22 +466,68 @@ export default function DiagnosticsModule() {
   };
 
   // Appliance & Warranty Vault Handlers
-  const handleAppliancePhotoScan = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+  const handleToggleApplianceForm = () => {
+    triggerHaptic('light');
+    setApplianceError(null);
+    setApplianceFormOpen((prev) => {
+      if (prev) {
+        setApplianceImages([]);
+        setApplianceScanNotice(false);
+      }
+      return !prev;
+    });
+  };
+
+  const handleAppliancePhotoSelect = async (event: ChangeEvent<HTMLInputElement>) => {
+    const pickedFiles = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (!file) {
+    const remainingSlots = MAX_MULTI_PHOTOS - applianceImages.length;
+    if (pickedFiles.length === 0 || remainingSlots <= 0) {
+      return;
+    }
+
+    setApplianceError(null);
+    setApplianceScanNotice(false);
+    setIsCompressingAppliance(true);
+    try {
+      const compressedList = await compressFilesForAi(
+        pickedFiles,
+        remainingSlots,
+        1920,
+        0.9,
+      );
+      if (compressedList.length > 0) {
+        setApplianceImages((prev) =>
+          [...prev, ...compressedList].slice(0, MAX_MULTI_PHOTOS),
+        );
+        triggerHaptic('light');
+      }
+    } catch {
+      setApplianceError({ message: t('diagnostics.errImage'), isUnauth: false });
+    } finally {
+      setIsCompressingAppliance(false);
+    }
+  };
+
+  const handleRemoveAppliancePhotoAt = (index: number) => {
+    triggerHaptic('light');
+    setApplianceImages((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleRunApplianceScan = async () => {
+    if (applianceImages.length === 0) {
       return;
     }
 
     setApplianceError(null);
     setApplianceScanNotice(false);
     setIsScanningAppliance(true);
+    triggerHaptic('light');
 
     try {
-      const compressed = await compressImageForAi(file, 1024, 0.82);
       const extracted = await scanApplianceNameplateOrInvoice({
         locale,
-        image: compressed,
+        images: applianceImages,
       });
 
       setApplianceDraft(extracted);
@@ -514,6 +575,7 @@ export default function DiagnosticsModule() {
       );
       setAppliances((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)]);
       setApplianceDraft(EMPTY_APPLIANCE_DRAFT);
+      setApplianceImages([]);
       setWarrantyMonthsInput('24');
       setPriceInput('');
       setApplianceScanNotice(false);
@@ -553,7 +615,7 @@ export default function DiagnosticsModule() {
     const prefix = modelPart ? `${deviceName} (${modelPart})` : deviceName;
 
     setActiveEntry(null);
-    setSelectedImage(null);
+    setSelectedImages([]);
     setAnalyzeError(null);
     setNote(`${prefix}: `);
     switchTab('diagnose');
@@ -576,6 +638,18 @@ export default function DiagnosticsModule() {
       return `${price.toFixed(2)} ${currency}`;
     }
   };
+
+  const isDiagnoseSlotsFull = selectedImages.length >= MAX_MULTI_PHOTOS;
+  const diagnoseCameraLabel =
+    selectedImages.length > 0 && selectedImages.length < MAX_MULTI_PHOTOS
+      ? `${t('vision.addAngleCamera')} (${selectedImages.length}/${MAX_MULTI_PHOTOS})`
+      : t('diagnostics.cameraBtn');
+
+  const isApplianceSlotsFull = applianceImages.length >= MAX_MULTI_PHOTOS;
+  const applianceCameraLabel =
+    applianceImages.length > 0 && applianceImages.length < MAX_MULTI_PHOTOS
+      ? `${t('vision.addAngleCamera')} (${applianceImages.length}/${MAX_MULTI_PHOTOS})`
+      : t('appliances.scanCameraBtn');
 
   return (
     <section className="space-y-4">
@@ -655,31 +729,42 @@ export default function DiagnosticsModule() {
               ref={galleryInputRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={(e) => void handleFileChange(e)}
             />
 
             {!activeEntry && (
               <form onSubmit={(e) => void handleAnalyze(e)} className="mt-4 space-y-3.5">
+                <div className="space-y-1.5 rounded-2xl border border-emerald-200/70 bg-emerald-50/50 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>{t('vision.hdBadge')}</span>
+                  </span>
+                  <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    {t('vision.multiHintDiagnostics')}
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => cameraInputRef.current?.click()}
-                    disabled={isCompressing || isAnalyzing}
+                    disabled={isCompressing || isAnalyzing || isDiagnoseSlotsFull}
                     className="inline-flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 px-3.5 py-3 text-xs font-semibold text-white transition active:scale-[0.98] disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900"
                   >
-                    <Camera className="h-4 w-4" aria-hidden="true" />
-                    <span>{t('diagnostics.cameraBtn')}</span>
+                    <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{diagnoseCameraLabel}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => galleryInputRef.current?.click()}
-                    disabled={isCompressing || isAnalyzing}
+                    disabled={isCompressing || isAnalyzing || isDiagnoseSlotsFull}
                     className="inline-flex items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 text-xs font-semibold text-zinc-800 transition active:scale-[0.98] disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                   >
-                    <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                    <span>{t('diagnostics.libraryBtn')}</span>
+                    <ImagePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t('diagnostics.libraryBtn')}</span>
                   </button>
                 </div>
 
@@ -689,28 +774,53 @@ export default function DiagnosticsModule() {
                   </p>
                 )}
 
-                {selectedImage && (
-                  <div className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
-                    <img
-                      src={selectedImage.previewUrl}
-                      alt={t('diagnostics.photoPreviewAlt')}
-                      className="max-h-60 w-full object-cover"
-                    />
-                    <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2">
-                      <span className="rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                        {selectedImage.mimeType === 'image/webp' ? 'WebP' : 'JPEG'} ·{' '}
-                        {Math.max(1, Math.round(selectedImage.byteSize / 1024))} KB
+                {selectedImages.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                        {selectedImages.length}/{MAX_MULTI_PHOTOS} {t('vision.photosCount')}
                       </span>
+                      {selectedImages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setSelectedImages([]);
+                          }}
+                          className="text-[11px] font-semibold text-rose-600 transition active:scale-95 dark:text-rose-400"
+                        >
+                          {t('vision.clearAllPhotos')}
+                        </button>
+                      )}
+                    </div>
 
-                      <button
-                        type="button"
-                        onClick={handleRemovePhoto}
-                        aria-label={t('diagnostics.removePhoto')}
-                        className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md transition active:scale-95"
-                      >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{t('diagnostics.removePhoto')}</span>
-                      </button>
+                    <div className="grid grid-cols-3 gap-2">
+                      {selectedImages.map((img, idx) => (
+                        <div
+                          key={`${img.width}-${img.byteSize}-${idx}`}
+                          className="relative aspect-square overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950"
+                        >
+                          <img
+                            src={img.previewUrl}
+                            alt={`${t('diagnostics.photoPreviewAlt')} #${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                          <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-md">
+                            #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePhotoAt(idx)}
+                            aria-label={`${t('diagnostics.removePhoto')} #${idx + 1}`}
+                            className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-md transition active:scale-95"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-full bg-black/70 px-1.5 py-0.5 text-center text-[10px] font-medium text-white backdrop-blur-md">
+                            {Math.max(1, Math.round(img.byteSize / 1024))} KB
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1105,11 +1215,7 @@ export default function DiagnosticsModule() {
 
             <button
               type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setApplianceFormOpen((prev) => !prev);
-                setApplianceError(null);
-              }}
+              onClick={handleToggleApplianceForm}
               className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white transition active:scale-[0.99]"
             >
               {applianceFormOpen ? (
@@ -1132,42 +1238,121 @@ export default function DiagnosticsModule() {
                 accept="image/*"
                 capture="environment"
                 className="hidden"
-                onChange={(e) => void handleAppliancePhotoScan(e)}
+                onChange={(e) => void handleAppliancePhotoSelect(e)}
               />
               <input
                 ref={applianceGalleryRef}
                 type="file"
                 accept="image/*"
+                multiple
                 className="hidden"
-                onChange={(e) => void handleAppliancePhotoScan(e)}
+                onChange={(e) => void handleAppliancePhotoSelect(e)}
               />
+
+              <div className="mb-3 space-y-1.5 rounded-2xl border border-emerald-200/70 bg-emerald-50/50 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('vision.hdBadge')}</span>
+                </span>
+                <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                  {t('vision.multiHintAppliances')}
+                </p>
+              </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => applianceCameraRef.current?.click()}
-                  disabled={isScanningAppliance}
+                  disabled={
+                    isCompressingAppliance || isScanningAppliance || isApplianceSlotsFull
+                  }
                   className="inline-flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 px-3 py-3 text-xs font-semibold text-white transition active:scale-[0.98] disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900"
                 >
-                  <Camera className="h-4 w-4" aria-hidden="true" />
-                  <span>{t('appliances.scanCameraBtn')}</span>
+                  <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{applianceCameraLabel}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => applianceGalleryRef.current?.click()}
-                  disabled={isScanningAppliance}
+                  disabled={
+                    isCompressingAppliance || isScanningAppliance || isApplianceSlotsFull
+                  }
                   className="inline-flex items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3 py-3 text-xs font-semibold text-zinc-800 transition active:scale-[0.98] disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                 >
-                  <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                  <span>{t('appliances.scanLibraryBtn')}</span>
+                  <ImagePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t('appliances.scanLibraryBtn')}</span>
                 </button>
               </div>
 
-              {isScanningAppliance && (
-                <div className="mt-3 flex items-center gap-2 rounded-2xl bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                  <Sparkles className="h-4 w-4 animate-pulse" aria-hidden="true" />
-                  <span>{t('appliances.scanning')}</span>
+              {isCompressingAppliance && (
+                <p className="mt-3 rounded-2xl bg-zinc-100 px-3.5 py-2.5 text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                  {t('diagnostics.compressing')}
+                </p>
+              )}
+
+              {applianceImages.length > 0 && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                      {applianceImages.length}/{MAX_MULTI_PHOTOS} {t('vision.photosCount')}
+                    </span>
+                    {applianceImages.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setApplianceImages([]);
+                        }}
+                        className="text-[11px] font-semibold text-rose-600 transition active:scale-95 dark:text-rose-400"
+                      >
+                        {t('vision.clearAllPhotos')}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {applianceImages.map((img, idx) => (
+                      <div
+                        key={`${img.width}-${img.byteSize}-${idx}`}
+                        className="relative aspect-square overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950"
+                      >
+                        <img
+                          src={img.previewUrl}
+                          alt={`${t('appliances.title')} #${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-md">
+                          #{idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveAppliancePhotoAt(idx)}
+                          aria-label={`${t('diagnostics.removePhoto')} #${idx + 1}`}
+                          className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-md transition active:scale-95"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-full bg-black/70 px-1.5 py-0.5 text-center text-[10px] font-medium text-white backdrop-blur-md">
+                          {Math.max(1, Math.round(img.byteSize / 1024))} KB
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleRunApplianceScan()}
+                    disabled={isScanningAppliance || isCompressingAppliance}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white transition active:scale-[0.99] disabled:opacity-60"
+                  >
+                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {isScanningAppliance
+                        ? t('appliances.scanning')
+                        : t('appliances.runScanBtn')}
+                    </span>
+                  </button>
                 </div>
               )}
 

@@ -97,6 +97,7 @@ const BYOK_FALLBACK_CHAIN: readonly GeminiModel[] = [
 ] as const;
 
 const RETRY_DELAYS_MS = [1200, 2600] as const;
+const REQUEST_TIMEOUT_MS = 45000;
 
 let fifoQueue: Promise<unknown> = Promise.resolve();
 
@@ -110,6 +111,20 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     window.setTimeout(resolve, ms);
   });
+}
+
+function createRequestTimeoutSignal(): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  }
+  return undefined;
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return (
+    err instanceof DOMException &&
+    (err.name === 'TimeoutError' || err.name === 'AbortError')
+  );
 }
 
 function buildSystemInstruction(
@@ -187,6 +202,7 @@ async function executeViaFamilyProxy(
 
   let response: Response;
   try {
+    const signal = createRequestTimeoutSignal();
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -201,11 +217,16 @@ async function executeViaFamilyProxy(
         systemInstruction,
         ...(opts.generationConfig ? { generationConfig: opts.generationConfig } : {}),
       }),
+      ...(signal ? { signal } : {}),
     });
   } catch (err) {
     throw new GeminiRouterError(
       'NETWORK_ERROR',
-      err instanceof Error ? err.message : 'Network error contacting gemini-proxy',
+      isTimeoutError(err)
+        ? 'Request timed out contacting gemini-proxy'
+        : err instanceof Error
+          ? err.message
+          : 'Network error contacting gemini-proxy',
     );
   }
 
@@ -268,10 +289,7 @@ async function executeViaDirectByok(
 
     let response: Response;
     try {
-      const signal =
-        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(15000)
-          : undefined;
+      const signal = createRequestTimeoutSignal();
 
       response = await fetch(endpoint, {
         method: 'POST',
@@ -287,14 +305,17 @@ async function executeViaDirectByok(
         ...(signal ? { signal } : {}),
       });
     } catch (err) {
-      const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
-      if (isTimeout && i < modelsToTry.length - 1) {
+      if (isTimeoutError(err) && i < modelsToTry.length - 1) {
         lastStatus = 504;
         continue;
       }
       throw new GeminiRouterError(
         'NETWORK_ERROR',
-        err instanceof Error ? err.message : 'Network error contacting Gemini API',
+        isTimeoutError(err)
+          ? 'Request timed out contacting Gemini API'
+          : err instanceof Error
+            ? err.message
+            : 'Network error contacting Gemini API',
       );
     }
 

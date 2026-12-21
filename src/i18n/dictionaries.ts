@@ -135,6 +135,7 @@ const de = {
   'appliances.closeForm': 'Schließen',
   'appliances.scanCameraBtn': 'Typenschild / Bon fotografieren',
   'appliances.scanLibraryBtn': 'Aus Mediathek',
+  'appliances.runScanBtn': 'Fotos jetzt per KI auslesen',
   'appliances.scanning': 'KI liest Modell, Seriennr. & Kaufdaten…',
   'appliances.scanSuccess': 'Daten erkannt — bitte kurz prüfen & speichern.',
   'appliances.nameDeLabel': 'Gerätename (DE)',
@@ -356,6 +357,15 @@ const de = {
   'meters.chartTitle': 'Verlaufs-Kurve',
   'meters.empty': 'Noch keine Ablesungen für diesen Zähler. Fotografiere den Zähler im Keller für den ersten Eintrag.',
   'meters.deleteBtn': 'Ablesung löschen',
+
+  'vision.hdBadge': 'HD Deep-Scan (bis zu 3 Fotos)',
+  'vision.multiHintInventory': 'Tipp: Fotografiere volle Schubladen/Boxen aus bis zu 3 Winkeln (Übersicht + Details links/rechts) bei gutem Licht.',
+  'vision.multiHintDiagnostics': 'Tipp: Bis zu 3 Fotos kombinieren (z. B. ganze Pflanze + Blattunterseite + Erde oder Gerät + Fehlerdetail).',
+  'vision.multiHintAppliances': 'Tipp: Fotografiere Typenschild UND Kaufbeleg zusammen (bis zu 3 Fotos) und starte dann den KI-Scan.',
+  'vision.multiHintReceipts': 'Tipp: Lange Kassenbons einfach in bis zu 3 überlappenden Abschnitten (oben, Mitte, unten) fotografieren.',
+  'vision.addAngleCamera': 'Weiterer Winkel',
+  'vision.photosCount': 'Fotos bereit',
+  'vision.clearAllPhotos': 'Alle entfernen',
 } as const;
 
 export type TranslationKey = keyof typeof de;
@@ -497,6 +507,7 @@ const pl: Record<TranslationKey, string> = {
   'appliances.closeForm': 'Zamknij',
   'appliances.scanCameraBtn': 'Zdjęcie tabliczki / paragonu',
   'appliances.scanLibraryBtn': 'Z galerii',
+  'appliances.runScanBtn': 'Odczytaj dane ze zdjęć (AI)',
   'appliances.scanning': 'AI odczytuje model, nr seryjny i zakup…',
   'appliances.scanSuccess': 'Dane rozpoznane — sprawdź i zapisz.',
   'appliances.nameDeLabel': 'Nazwa urządzenia (DE)',
@@ -718,6 +729,15 @@ const pl: Record<TranslationKey, string> = {
   'meters.chartTitle': 'Wykres odczytów',
   'meters.empty': 'Brak odczytów dla tego licznika. Zrób zdjęcie licznika, aby dodać pierwszy wpis.',
   'meters.deleteBtn': 'Usuń odczyt',
+
+  'vision.hdBadge': 'HD Deep-Scan (do 3 zdjęć)',
+  'vision.multiHintInventory': 'Wskazówka: Zrób do 3 zdjęć pełnej szuflady/pudełka (widok ogólny + zbliżenia) przy dobrym świetle.',
+  'vision.multiHintDiagnostics': 'Wskazówka: Dodaj do 3 zdjęć (np. cała roślina + spód liścia + ziemia lub urządzenie + zbliżenie usterki).',
+  'vision.multiHintAppliances': 'Wskazówka: Dodaj zdjęcie tabliczki znamionowej ORAZ paragonu/faktury (do 3 zdjęć), a następnie uruchom skan AI.',
+  'vision.multiHintReceipts': 'Wskazówka: Długie paragony sfotografuj w maks. 3 częściach (góra, środek, dół).',
+  'vision.addAngleCamera': 'Kolejne ujęcie',
+  'vision.photosCount': 'zdjęcia gotowe',
+  'vision.clearAllPhotos': 'Usuń wszystkie',
 } as const;
 
 export type Locale = 'de' | 'pl';

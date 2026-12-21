@@ -1,5 +1,9 @@
 import type { Locale } from '../../i18n/dictionaries';
-import { parseJsonFromAi, routeGeminiRequest } from '../../lib/ai/geminiRouter';
+import {
+  parseJsonFromAi,
+  routeGeminiRequest,
+  type GeminiPart,
+} from '../../lib/ai/geminiRouter';
 import type { CompressedImageResult } from '../../lib/media/imageCompressor';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 
@@ -162,15 +166,36 @@ function normalizeItems(rawItems: unknown): InventoryItem[] {
 
 export async function analyzeBoxPhoto(params: {
   locale: Locale;
-  image: CompressedImageResult;
+  images?: ReadonlyArray<CompressedImageResult>;
+  image?: CompressedImageResult;
   locationZone: InventoryZone;
   boxCodeHint?: string;
   note?: string;
 }): Promise<Omit<InventoryBoxRecord, 'id' | 'updatedAt' | 'createdAt' | 'pendingSync'>> {
+  const photos: Array<CompressedImageResult> =
+    params.images && params.images.length > 0
+      ? [...params.images]
+      : params.image
+        ? [params.image]
+        : [];
+
+  if (photos.length === 0) {
+    throw new Error('At least one photo is required for inventory analysis');
+  }
+
   const suggestedCode = params.boxCodeHint?.trim() || ZONE_PREFIXES[params.locationZone];
   const systemInstruction = [
-    'You are DomIQ Inventory Tagger analyzing photos of storage boxes, basement shelves, garage racks, tool walls, or attic containers.',
+    'You are DomIQ Forensic Inventory Tagger performing an exhaustive, high-resolution visual audit of storage boxes, cluttered drawers, basement shelves, garage racks, tool walls, or attic containers.',
     'Generate BOTH German (De) AND Polish (Pl) titles, item names, and search synonyms simultaneously for instant cross-language household search.',
+    'SYSTEMATIC 5-ZONE SPATIAL SCAN PROTOCOL:',
+    '1. For EVERY attached photo, mentally divide the image into 5 spatial zones: Top-Left, Top-Right, Center, Bottom-Left, and Bottom-Right.',
+    '2. Scan every zone methodically — including background edges, recessed corners, compartments, dividers, transparent bags, and partially occluded items.',
+    '3. Explicitly identify small and easy-to-miss items: cables, adapters, plugs, batteries, drill bits, screws, dowels/anchors, washers, zip ties, tape, glue, pens, markers, scissors, utility knives, chargers, measuring tapes, small tools, spare parts, and packaging.',
+    '4. NEVER stop after 5 or 6 prominent foreground items. Extract EVERY distinct visible item or homogeneous set (up to 40 items total).',
+    '5. Estimate realistic visible quantities (e.g. "1x", "2x", "approx. 6x", "1 set", "1 pack"). Do not hallucinate items hidden inside opaque closed boxes.',
+    'MULTI-ANGLE CROSS-REFERENCE & DEDUPLICATION:',
+    '- When 2 or 3 photos show the same drawer, shelf, or box from different angles or close-ups, cross-reference them carefully.',
+    '- Deduplicate identical physical objects appearing across multiple photos so each real item is listed ONCE with its accurate quantity.',
     'Return ONLY a single valid JSON object matching this exact schema (no markdown, no explanation):',
     '{',
     '  "boxCode": string,',
@@ -188,16 +213,24 @@ export async function analyzeBoxPhoto(params: {
     '  ]',
     '}',
     'Rules:',
-    `- Use "${suggestedCode}" as boxCode unless a handwritten label on the box clearly shows another short code.`,
-    '- List every clearly identifiable object or group (up to 18 items).',
-    '- Add 2 to 4 helpful German synonyms in tagsDe and 2 to 4 Polish synonyms in tagsPl per item.',
+    `- Use "${suggestedCode}" as boxCode unless a handwritten or printed label on the box clearly shows another short code.`,
+    '- List EVERY distinct clearly identifiable object or homogeneous set (up to 40 items).',
+    '- Add 2 to 4 concise German synonyms in tagsDe and 2 to 4 concise Polish synonyms in tagsPl per item.',
     `- Write "notes" concisely in ${params.locale === 'pl' ? 'Polish' : 'German'} (or "" if nothing special).`,
   ].join('\n');
 
+  const inlineImageParts: GeminiPart[] = photos.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
+
   const extraNote = params.note?.trim();
+  const photoLabel = `${photos.length} photo${photos.length === 1 ? '' : 's'}`;
   const userText = extraNote
-    ? `Zone: ${params.locationZone}. Context: ${extraNote}`
-    : `Zone: ${params.locationZone}. Inspect this storage photo and tag all visible items bilingually (DE + PL).`;
+    ? `Zone: ${params.locationZone}. Attached: ${photoLabel}. Context: ${extraNote}. Inspect all 5 spatial zones in every photo, extract every distinct visible item bilingually (DE + PL), and deduplicate identical items across angles.`
+    : `Zone: ${params.locationZone}. Attached: ${photoLabel}. Inspect all 5 spatial zones in every photo, extract every distinct visible item bilingually (DE + PL), and deduplicate identical items across angles.`;
 
   const response = await routeGeminiRequest({
     module: 'inventory',
@@ -206,15 +239,7 @@ export async function analyzeBoxPhoto(params: {
     contents: [
       {
         role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.image.mimeType,
-              data: params.image.base64Data,
-            },
-          },
-          { text: userText },
-        ],
+        parts: [...inlineImageParts, { text: userText }],
       },
     ],
     generationConfig: {

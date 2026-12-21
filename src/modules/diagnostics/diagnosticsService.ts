@@ -77,6 +77,16 @@ function isDataImageString(value: string): boolean {
   return value.startsWith('data:image/');
 }
 
+function normalizePhotoList(
+  images?: ReadonlyArray<CompressedImageResult>,
+  legacyImage?: CompressedImageResult | null,
+): Array<CompressedImageResult> {
+  if (images && images.length > 0) {
+    return [...images];
+  }
+  return legacyImage ? [legacyImage] : [];
+}
+
 function normalizeDiagnosisResult(
   raw: RawDiagnosisPayload,
   locale: Locale,
@@ -165,6 +175,7 @@ function normalizeDiagnosisResult(
 
 export async function analyzeDiagnosticCase(params: {
   locale: Locale;
+  images?: ReadonlyArray<CompressedImageResult>;
   image?: CompressedImageResult | null;
   userNote?: string;
 }): Promise<{
@@ -172,15 +183,20 @@ export async function analyzeDiagnosticCase(params: {
   model: GeminiModel;
   route: AiExecutionRoute;
 }> {
+  const photoList = normalizePhotoList(params.images, params.image);
   const note = params.userNote?.trim() ?? '';
-  if (!params.image && !note) {
+  if (photoList.length === 0 && note.length === 0) {
     throw new Error('Either an image or a description is required for diagnostics');
   }
 
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
   const systemInstruction = [
-    'You are DomIQ Diagnostics, a practical specialist for indoor/garden plants and household DIY, plumbing, appliances, and electronics repairs.',
+    'You are DomIQ Diagnostics, a forensic macro + micro specialist for indoor/garden plants and household DIY, appliances, plumbing, and electronics repairs.',
     `Write EVERY human-readable JSON field exclusively in ${languageLabel}.`,
+    'MULTI-PHOTO FORENSIC INSPECTION PROTOCOL:',
+    '- Cross-reference ALL attached photos (overview + close-up angles) before concluding.',
+    '- FOR PLANTS: Inspect overall plant posture and growth habit; examine upper AND lower leaf surfaces carefully (chlorosis patterns, interveinal yellowing, necrotic margins/tips, fungal spots, powdery mildew, fine webbing, thrips/black specks, spider mites, scale insects, aphids); check stems/nodes/petioles; evaluate pot size, substrate/soil moisture, drainage holes, algae, mold, or mineral salt crust. When two causes look similar (e.g. overwatering vs. root rot vs. nutrient deficiency), state the primary diagnosis AND mention the key differential check in "summary".',
+    '- FOR DIY / APPLIANCES / PLUMBING / ELECTRONICS: Inspect overall installation context, display error codes or LED blink patterns, seals/gaskets, hoses, water staining, mineral scale, corrosion, burn marks, wiring integrity, fasteners, and mechanical wear across all angles. Cross-check visible rating plates or component labels.',
     'Return ONLY a single valid JSON object matching this exact schema (no markdown, no extra text):',
     '{',
     '  "category": "plant" | "diy",',
@@ -194,30 +210,31 @@ export async function analyzeDiagnosticCase(params: {
     '  "followUpQuestions": string[]',
     '}',
     'Rules:',
-    '- Set "safetyWarning" whenever 230V mains electricity, gas, water leaks, sharp tools, mold, chemicals, or pet/child-toxic plants are involved; otherwise null.',
-    '- Provide 3 to 6 clear, actionable steps ordered logically.',
-    '- Keep "shoppingList" concise with practical hardware store or garden supplies (or [] if none needed).',
+    '- Set "safetyWarning" whenever 230V mains electricity, gas, pressurized water leaks, mold spores, chemicals, sharp tools, or pet/child-toxic plants are involved; otherwise null.',
+    '- Provide 4 to 7 concrete, ordered actionable steps with practical diagnostic checks and fixes.',
+    '- Keep "shoppingList" concise with realistic hardware store or garden supplies (or [] if none needed).',
     '- Provide 2 to 3 short "followUpQuestions" the homeowner might want to ask next.',
   ].join('\n');
 
-  const parts: GeminiPart[] = [];
-  if (params.image) {
-    parts.push({
-      inlineData: {
-        mimeType: params.image.mimeType,
-        data: params.image.base64Data,
-      },
-    });
-  }
+  const parts: GeminiPart[] = photoList.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
 
   const defaultPrompt =
     params.locale === 'pl'
-      ? 'Przeanalizuj to zdjęcie i przygotuj ustrukturyzowaną diagnozę.'
-      : 'Analysiere dieses Foto und erstelle eine strukturierte Diagnose.';
+      ? `Przeanalizuj wszystkie załączone zdjęcia (${photoList.length}) z perspektywy makro i mikro oraz przygotuj ustrukturyzowaną diagnozę.`
+      : `Analysiere alle angehängten Fotos (${photoList.length}) aus Makro- und Mikro-Perspektive und erstelle eine strukturierte Diagnose.`;
 
-  parts.push({
-    text: note || defaultPrompt,
-  });
+  const userText = note
+    ? photoList.length > 0
+      ? `[${photoList.length} ${photoList.length === 1 ? 'Foto' : 'Fotos'}] ${note}`
+      : note
+    : defaultPrompt;
+
+  parts.push({ text: userText });
 
   const response = await routeGeminiRequest({
     module: 'diagnostics',
@@ -226,7 +243,7 @@ export async function analyzeDiagnosticCase(params: {
     contents: [{ role: 'user', parts }],
     generationConfig: {
       responseMimeType: 'application/json',
-      maxOutputTokens: 2048,
+      maxOutputTokens: 4096,
     },
   });
 
@@ -245,6 +262,7 @@ export async function askDiagnosticFollowUp(params: {
   diagnosis: DiagnosisResult;
   qaThread: DiagnosisQaTurn[];
   question: string;
+  images?: ReadonlyArray<CompressedImageResult>;
   image?: CompressedImageResult | null;
 }): Promise<string> {
   const cleanQuestion = params.question.trim();
@@ -252,11 +270,12 @@ export async function askDiagnosticFollowUp(params: {
     throw new Error('Follow-up question must not be empty');
   }
 
+  const photoList = normalizePhotoList(params.images, params.image);
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
   const systemInstruction = [
-    'You are DomIQ Diagnostics continuing a plant or DIY repair consultation.',
+    'You are DomIQ Diagnostics continuing a forensic plant or DIY repair consultation.',
     `Respond concisely and practically in ${languageLabel} using plain text (no JSON wrapper).`,
-    'Keep safety first when electrical, water, or chemical risks are discussed.',
+    'Keep safety first when electrical, gas, water, mold, or chemical risks are discussed.',
   ].join('\n');
 
   const stepsContext = params.diagnosis.steps
@@ -274,15 +293,12 @@ export async function askDiagnosticFollowUp(params: {
 
   const contents: GeminiContent[] = [];
 
-  const initialParts: GeminiPart[] = [];
-  if (params.image) {
-    initialParts.push({
-      inlineData: {
-        mimeType: params.image.mimeType,
-        data: params.image.base64Data,
-      },
-    });
-  }
+  const initialParts: GeminiPart[] = photoList.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
   initialParts.push({ text: contextSummary });
 
   contents.push({ role: 'user', parts: initialParts });
@@ -304,7 +320,7 @@ export async function askDiagnosticFollowUp(params: {
     systemInstruction,
     contents,
     generationConfig: {
-      maxOutputTokens: 1024,
+      maxOutputTokens: 2048,
     },
   });
 

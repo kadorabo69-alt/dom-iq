@@ -1,5 +1,9 @@
 import type { Locale } from '../../i18n/dictionaries';
-import { parseJsonFromAi, routeGeminiRequest } from '../../lib/ai/geminiRouter';
+import {
+  parseJsonFromAi,
+  routeGeminiRequest,
+  type GeminiPart,
+} from '../../lib/ai/geminiRouter';
 import type { CompressedImageResult } from '../../lib/media/imageCompressor';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 import { createUuid, isUuid } from '../inventory/inventoryService';
@@ -206,12 +210,31 @@ export function computeWarrantyStatus(
 
 export async function scanApplianceNameplateOrInvoice(params: {
   locale: Locale;
-  image: CompressedImageResult;
+  images?: ReadonlyArray<CompressedImageResult>;
+  image?: CompressedImageResult;
 }): Promise<ExtractedApplianceDraft> {
+  const photoList: Array<CompressedImageResult> =
+    params.images && params.images.length > 0
+      ? [...params.images]
+      : params.image
+        ? [params.image]
+        : [];
+
+  if (photoList.length === 0) {
+    throw new Error('At least one photo is required for appliance scanning');
+  }
+
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
 
   const systemInstruction = [
-    'You are DomIQ Appliance & Warranty Extractor, specialized in reading appliance rating plates / nameplates (Typenschild / Tabliczka znamionowa — Bosch/Siemens E-Nr & FD, Miele, Samsung, LG, Beko, Makita, Kärcher) AND purchase receipts/invoices.',
+    'You are DomIQ Appliance & Warranty Extractor, specialized in high-precision OCR of appliance rating plates / nameplates (Typenschild / Tabliczka znamionowa — Bosch/Siemens E-Nr & FD, Miele, Samsung, LG, Beko, Makita, Kärcher) AND purchase receipts/invoices.',
+    'MULTI-PHOTO NAMEPLATE + INVOICE FUSION:',
+    '- You may receive 1 to 3 photos for the same appliance (for example: Photo 1 = rating plate with Brand, E-Nr./Model, S/N, FD, wattage; Photo 2 = receipt/invoice with Merchant, Purchase Date, Purchase Price, Currency, Warranty duration; Photo 3 = warranty certificate or close-up).',
+    '- Fuse complementary details from ALL attached photos into ONE unified JSON object without discarding technical specs from the nameplate or purchase data from the receipt.',
+    'STRICT CHARACTER-BY-CHARACTER OCR VERIFICATION:',
+    '- Double-check EVERY character in "modelNumber" and "serialNumber" visually.',
+    '- Carefully distinguish look-alike characters: 0 vs O, 1 vs I, 5 vs S, 8 vs B, and 2 vs Z.',
+    '- Preserve Bosch/Siemens E-Nr. suffixes such as "/01", "/02", "/08" and capture FD manufacturing codes (e.g. "FD 0204") inside "notes" or "serialNumber" when present.',
     'Generate BOTH German (nameDe) and Polish (namePl) device names simultaneously (e.g. "Geschirrspüler" / "Zmywarka", "Akku-Bohrschrauber" / "Wkrętarka akumulatorowa").',
     'Return ONLY a single valid JSON object matching this exact schema (no markdown, no explanation):',
     '{',
@@ -230,15 +253,23 @@ export async function scanApplianceNameplateOrInvoice(params: {
     '}',
     'Rules:',
     '- Use "YYYY-MM-DD" for purchaseDate if visible on an invoice/receipt, otherwise "".',
-    '- Default warrantyMonths to 24 unless an extended warranty duration is explicitly printed.',
+    '- Default warrantyMonths to 24 unless an extended warranty duration is explicitly printed on any photo.',
     '- Set purchasePrice to null if no price is visible.',
-    `- Write short technical notes (e.g. "2200W", "18V Li-Ion", "FD 0204") in ${languageLabel} or "" if none.`,
+    `- Write short technical notes (e.g. "2200W", "18V Li-Ion", "FD 0204", extended warranty terms) in ${languageLabel} or "" if none.`,
   ].join('\n');
 
   const prompt =
     params.locale === 'pl'
-      ? 'Odczytaj markę, model, numer seryjny oraz dane zakupu lub gwarancji z tego zdjęcia.'
-      : 'Lies Marke, Modellnummer, Seriennummer sowie Kauf- oder Garantiedaten aus diesem Foto aus.';
+      ? `Przeanalizuj wszystkie załączone zdjęcia (${photoList.length}) i połącz dane z tabliczki znamionowej oraz paragonu/faktury w jeden dokładny obiekt JSON (weryfikacja znak po znaku).`
+      : `Analysiere alle angehängten Fotos (${photoList.length}) und führe Typenschild- sowie Kaufbeleg-/Garantiedaten zeichengenau zu einem einheitlichen JSON-Objekt zusammen.`;
+
+  const parts: GeminiPart[] = photoList.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
+  parts.push({ text: prompt });
 
   const response = await routeGeminiRequest({
     module: 'diagnostics',
@@ -247,20 +278,12 @@ export async function scanApplianceNameplateOrInvoice(params: {
     contents: [
       {
         role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.image.mimeType,
-              data: params.image.base64Data,
-            },
-          },
-          { text: prompt },
-        ],
+        parts,
       },
     ],
     generationConfig: {
       responseMimeType: 'application/json',
-      maxOutputTokens: 2048,
+      maxOutputTokens: 4096,
     },
   });
 

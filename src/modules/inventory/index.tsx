@@ -32,7 +32,8 @@ import { useI18n } from '../../i18n/I18nContext';
 import { GeminiRouterError } from '../../lib/ai/geminiRouter';
 import { triggerHaptic } from '../../lib/haptics';
 import {
-  compressImageForAi,
+  compressFilesForAi,
+  MAX_MULTI_PHOTOS,
   type CompressedImageResult,
 } from '../../lib/media/imageCompressor';
 import {
@@ -100,7 +101,7 @@ export default function InventoryModule() {
   const [composerTitleDe, setComposerTitleDe] = useState('');
   const [composerTitlePl, setComposerTitlePl] = useState('');
   const [composerNote, setComposerNote] = useState('');
-  const [selectedImage, setSelectedImage] = useState<CompressedImageResult | null>(null);
+  const [selectedImages, setSelectedImages] = useState<Array<CompressedImageResult>>([]);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [composerError, setComposerError] = useState<{
@@ -237,23 +238,38 @@ export default function InventoryModule() {
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const pickedFiles = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (!file) {
+    const remainingSlots = MAX_MULTI_PHOTOS - selectedImages.length;
+    if (pickedFiles.length === 0 || remainingSlots <= 0) {
       return;
     }
 
     setComposerError(null);
     setIsCompressing(true);
     try {
-      const compressed = await compressImageForAi(file, 1024, 0.8);
-      setSelectedImage(compressed);
-      triggerHaptic('light');
+      const compressedList = await compressFilesForAi(
+        pickedFiles,
+        remainingSlots,
+        1920,
+        0.88,
+      );
+      if (compressedList.length > 0) {
+        setSelectedImages((prev) =>
+          [...prev, ...compressedList].slice(0, MAX_MULTI_PHOTOS),
+        );
+        triggerHaptic('light');
+      }
     } catch {
       setComposerError({ message: t('inventory.errImage'), isUnauth: false });
     } finally {
       setIsCompressing(false);
     }
+  };
+
+  const handleRemovePhotoAt = (index: number) => {
+    triggerHaptic('light');
+    setSelectedImages((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const resetComposer = () => {
@@ -262,7 +278,7 @@ export default function InventoryModule() {
     setComposerTitleDe('');
     setComposerTitlePl('');
     setComposerNote('');
-    setSelectedImage(null);
+    setSelectedImages([]);
     setComposerError(null);
   };
 
@@ -270,7 +286,7 @@ export default function InventoryModule() {
     event.preventDefault();
     setComposerError(null);
 
-    if (!selectedImage) {
+    if (selectedImages.length === 0) {
       setComposerError({ message: t('inventory.errPhotoRequired'), isUnauth: false });
       return;
     }
@@ -281,7 +297,7 @@ export default function InventoryModule() {
     try {
       const analyzed = await analyzeBoxPhoto({
         locale,
-        image: selectedImage,
+        images: selectedImages,
         locationZone: composerZone,
         boxCodeHint: composerCode,
         note: composerNote,
@@ -485,6 +501,11 @@ export default function InventoryModule() {
   }, [boxes, qrFilterParam, zoneFilter, searchQuery]);
 
   const hasActiveSearch = searchQuery.trim().length > 0;
+  const isPhotoSlotsFull = selectedImages.length >= MAX_MULTI_PHOTOS;
+  const cameraButtonLabel =
+    selectedImages.length > 0 && selectedImages.length < MAX_MULTI_PHOTOS
+      ? `${t('vision.addAngleCamera')} (${selectedImages.length}/${MAX_MULTI_PHOTOS})`
+      : t('inventory.cameraBtn');
 
   return (
     <section className="space-y-4">
@@ -680,6 +701,7 @@ export default function InventoryModule() {
             ref={galleryInputRef}
             type="file"
             accept="image/*"
+            multiple
             className="hidden"
             onChange={(e) => void handleFileChange(e)}
           />
@@ -743,25 +765,35 @@ export default function InventoryModule() {
               </label>
             </div>
 
+            <div className="space-y-1.5 rounded-2xl border border-emerald-200/70 bg-emerald-50/50 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>{t('vision.hdBadge')}</span>
+              </span>
+              <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                {t('vision.multiHintInventory')}
+              </p>
+            </div>
+
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                disabled={isCompressing || isScanning}
+                disabled={isCompressing || isScanning || isPhotoSlotsFull}
                 className="inline-flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 px-3.5 py-3 text-xs font-semibold text-white transition active:scale-[0.98] disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900"
               >
-                <Camera className="h-4 w-4" aria-hidden="true" />
-                <span>{t('inventory.cameraBtn')}</span>
+                <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{cameraButtonLabel}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => galleryInputRef.current?.click()}
-                disabled={isCompressing || isScanning}
+                disabled={isCompressing || isScanning || isPhotoSlotsFull}
                 className="inline-flex items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 text-xs font-semibold text-zinc-800 transition active:scale-[0.98] disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
               >
-                <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                <span>{t('inventory.libraryBtn')}</span>
+                <ImagePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t('inventory.libraryBtn')}</span>
               </button>
             </div>
 
@@ -771,27 +803,53 @@ export default function InventoryModule() {
               </p>
             )}
 
-            {selectedImage && (
-              <div className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
-                <img
-                  src={selectedImage.previewUrl}
-                  alt={t('inventory.photoPreviewAlt')}
-                  className="max-h-56 w-full object-cover"
-                />
-                <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                    {selectedImage.mimeType === 'image/webp' ? 'WebP' : 'JPEG'} ·{' '}
-                    {Math.max(1, Math.round(selectedImage.byteSize / 1024))} KB
+            {selectedImages.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                    {selectedImages.length}/{MAX_MULTI_PHOTOS} {t('vision.photosCount')}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedImage(null)}
-                    aria-label={t('inventory.removePhoto')}
-                    className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md transition active:scale-95"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t('inventory.removePhoto')}</span>
-                  </button>
+                  {selectedImages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setSelectedImages([]);
+                      }}
+                      className="text-[11px] font-semibold text-rose-600 transition active:scale-95 dark:text-rose-400"
+                    >
+                      {t('vision.clearAllPhotos')}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {selectedImages.map((img, idx) => (
+                    <div
+                      key={`${img.width}-${img.byteSize}-${idx}`}
+                      className="relative aspect-square overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950"
+                    >
+                      <img
+                        src={img.previewUrl}
+                        alt={`${t('inventory.photoPreviewAlt')} #${idx + 1}`}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-md">
+                        #{idx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePhotoAt(idx)}
+                        aria-label={`${t('inventory.removePhoto')} #${idx + 1}`}
+                        className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-md transition active:scale-95"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-full bg-black/70 px-1.5 py-0.5 text-center text-[10px] font-medium text-white backdrop-blur-md">
+                        {Math.max(1, Math.round(img.byteSize / 1024))} KB
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
