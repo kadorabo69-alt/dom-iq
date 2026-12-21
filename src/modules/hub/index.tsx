@@ -553,7 +553,7 @@ export default function HubModule() {
     setIsScanningMeter(true);
 
     try {
-      const compressed = await compressImageForAi(file, 1024, 0.84);
+      const compressed = await compressImageForAi(file, 1920, 0.9);
       const extracted = await scanMeterPhoto({
         locale,
         image: compressed,

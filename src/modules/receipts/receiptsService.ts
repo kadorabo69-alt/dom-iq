@@ -1,5 +1,9 @@
 import type { Locale } from '../../i18n/dictionaries';
-import { parseJsonFromAi, routeGeminiRequest } from '../../lib/ai/geminiRouter';
+import {
+  parseJsonFromAi,
+  routeGeminiRequest,
+  type GeminiPart,
+} from '../../lib/ai/geminiRouter';
 import type { CompressedImageResult } from '../../lib/media/imageCompressor';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 
@@ -233,14 +237,31 @@ function normalizeParsedReceipt(
 
 export async function scanReceiptImage(params: {
   locale: Locale;
-  image: CompressedImageResult;
+  images?: ReadonlyArray<CompressedImageResult>;
+  image?: CompressedImageResult;
   note?: string;
 }): Promise<ParsedReceipt> {
+  const photoList: Array<CompressedImageResult> =
+    params.images && params.images.length > 0
+      ? [...params.images]
+      : params.image
+        ? [params.image]
+        : [];
+
+  if (photoList.length === 0) {
+    throw new Error('At least one receipt photo is required for scanning');
+  }
+
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
 
   const systemInstruction = [
-    'You are DomIQ Receipt Scanner, specialized in German (EUR) retail/hardware receipts and Polish fiscal receipts (Paragon fiskalny, PLN).',
-    `Format clean human-readable item names in ${languageLabel} while preserving recognizable brand or product names (expand cryptic Polish/German POS abbreviations slightly for clarity).`,
+    'You are DomIQ Forensic Receipt Scanner, specialized in German (EUR) retail/hardware receipts (Kassenbon) and Polish fiscal receipts (Paragon fiskalny, PLN).',
+    `Format clean human-readable item names in ${languageLabel} while preserving recognizable brand or product names (expand cryptic POS abbreviations slightly for clarity).`,
+    'MULTI-SECTION LONG RECEIPT STITCHING & DEDUPLICATION:',
+    '- You may receive 1 to 3 overlapping HD photos of a single long supermarket or hardware store receipt in sequence (Photo 1 = top section with merchant/date and first items, Photo 2 = middle section with items, Photo 3 = bottom section with final items, discounts/Pfand/rabat, and SUMA PLN / SUMME EUR).',
+    '- Stitch all sections chronologically from top to bottom into ONE unified receipt.',
+    '- Cross-reference the overlapping border between the bottom of Photo 1 and top of Photo 2 (and bottom of Photo 2 and top of Photo 3). Strictly DEDUPLICATE overlapping line items so no product is ever counted twice!',
+    '- Only keep identical products twice if they genuinely appear as two separate purchases within the continuous non-overlapping receipt text.',
     'Return ONLY a single valid JSON object matching this exact schema (no markdown, no explanation):',
     '{',
     '  "merchant": string,',
@@ -258,18 +279,29 @@ export async function scanReceiptImage(params: {
     '  ]',
     '}',
     'Parsing rules:',
-    '- German receipts: look for Summe / Gesamt / Bar / EC-Karte (EUR). Put Pfand (+0.25) and Leergut/Pfandrückgabe (negative) and Rabatt/Aktionsabzug (negative) in "deposit_discount".',
-    '- Polish receipts (Paragon fiskalny): look for SUMA PLN / PTU A/B/C. Put Opakowanie zwrotne / Rabat / Upust / Kaucja in "deposit_discount" with accurate positive or negative sign.',
-    '- Keep negative signs on discounts and bottle returns so item totals sum accurately to the paid total.',
-    '- Round all currency numbers to 2 decimal places.',
+    '- German receipts: look for SUMME / Gesamt / Bar / EC-Karte (EUR). Put Pfand (+0.25), Leergut/Pfandrückgabe (negative), and Aktionsrabatt/Aktionsabzug/Coupon (negative) in "deposit_discount".',
+    '- Polish receipts (Paragon fiskalny): look for SUMA PLN and PTU/VAT letters A/B/C/D. Parse quantity multipliers such as "2 x 4,99", "0,650 x 12,99", or "3 szt * 2,50" accurately. Put discount lines (Rabat / Upust / Promocja) appearing directly below an item as negative entries, and Opakowanie zwrotne / Kaucja with the exact positive or negative sign, in "deposit_discount".',
+    '- Keep negative signs on discounts and bottle returns so item totals sum accurately to the paid total printed on the receipt.',
+    '- Verify printed digits carefully (0 vs 8, 3 vs 8, 5 vs 6, decimal commas vs dots).',
+    '- Extract EVERY line item completely (do not truncate long receipts with 30–50 items). Round all currency numbers to 2 decimal places.',
   ].join('\n');
 
   const userNote = params.note?.trim();
-  const prompt = userNote
-    ? userNote
-    : params.locale === 'pl'
-      ? 'Odczytaj wszystkie pozycje z tego paragonu i przypisz kategorie.'
-      : 'Lies alle Positionen dieses Kassenbons aus und ordne Kategorien zu.';
+  const sectionLabel = `${photoList.length} photo${photoList.length === 1 ? '' : 's'}`;
+  const defaultPrompt =
+    params.locale === 'pl'
+      ? `Odczytaj wszystkie pozycje ze wszystkich załączonych zdjęć (${sectionLabel}), połącz zachodzące na siebie sekcje bez duplikatów i przypisz kategorie.`
+      : `Lies alle Positionen aus allen angehängten Fotos (${sectionLabel}) aus, führe überlappende Abschnitte ohne Duplikate zusammen und ordne Kategorien zu.`;
+
+  const prompt = userNote ? `[${sectionLabel}] ${userNote}` : defaultPrompt;
+
+  const parts: GeminiPart[] = photoList.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
+  parts.push({ text: prompt });
 
   const response = await routeGeminiRequest({
     module: 'receipts',
@@ -278,15 +310,7 @@ export async function scanReceiptImage(params: {
     contents: [
       {
         role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.image.mimeType,
-              data: params.image.base64Data,
-            },
-          },
-          { text: prompt },
-        ],
+        parts,
       },
     ],
     generationConfig: {

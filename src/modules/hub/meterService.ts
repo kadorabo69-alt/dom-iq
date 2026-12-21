@@ -1,5 +1,9 @@
 import type { Locale } from '../../i18n/dictionaries';
-import { parseJsonFromAi, routeGeminiRequest } from '../../lib/ai/geminiRouter';
+import {
+  parseJsonFromAi,
+  routeGeminiRequest,
+  type GeminiPart,
+} from '../../lib/ai/geminiRouter';
 import type { CompressedImageResult } from '../../lib/media/imageCompressor';
 import { ensureAnonymousSession, supabase } from '../../lib/supabase/client';
 import { createUuid, isUuid } from '../inventory/inventoryService';
@@ -115,15 +119,32 @@ function parseReadingNumber(value: unknown): number | null {
 
 export async function scanMeterPhoto(params: {
   locale: Locale;
-  image: CompressedImageResult;
+  images?: ReadonlyArray<CompressedImageResult>;
+  image?: CompressedImageResult;
   preferredType: MeterType;
 }): Promise<ExtractedMeterDraft> {
+  const photoList: Array<CompressedImageResult> =
+    params.images && params.images.length > 0
+      ? [...params.images]
+      : params.image
+        ? [params.image]
+        : [];
+
+  if (photoList.length === 0) {
+    throw new Error('At least one photo is required for meter OCR');
+  }
+
   const languageLabel = params.locale === 'pl' ? 'Polski (pl)' : 'Deutsch (de)';
 
   const systemInstruction = [
-    'You are DomIQ Utility Meter OCR, specialized in reading analog mechanical roller meters (Ferraris / Rollenzähler / Licznik mechaniczny) and digital smart meters.',
-    'Pay careful attention to red frames or digits after a comma/decimal separator on mechanical rollers (these are fractional tenths/hundredths, NOT whole integer digits!).',
-    'For digital electricity smart meters, read the main cumulative import register (1.8.0 or 1.8.1 total kWh). For gas/water, read m³.',
+    'You are DomIQ High-Precision Utility Meter OCR, specialized in analog mechanical roller meters (Ferraris / Rollenzähler / Licznik mechaniczny) and digital smart meters.',
+    'FORENSIC ROLLER & SMART METER INSPECTION PROTOCOL:',
+    '- MECHANICAL DIGIT DRUMS / ROLLERS: Check carefully for half-rolled transition digits. If a drum is mid-transition between two digits (e.g. between 4 and 5), read the LOWER completed value unless the next digit to the right has already passed 0 (rolled over from 9 to 0).',
+    '- DECIMAL SEPARATORS: Strictly identify red frames/borders, printed commas/dots, or silver-vs-red background digits — red/framed digits are fractional decimals (tenths/hundredths/thousandths), NOT whole integer m³ or kWh digits!',
+    '- GLARE & GLASS COVERS: Look around light reflections, shadows, and scratches on protective glass covers. Never confuse specular glare with a decimal point or digit segment.',
+    '- DIGITAL SMART METERS & OBIS CODES: Distinguish OBIS register codes carefully — read the main cumulative import register (1.8.0 total, or 1.8.1 tariff 1) and note if 2.8.0 (export/feed-in) is shown instead. Ignore small secondary status icons, error indicators, or instantaneous Watt readouts.',
+    '- SERIAL NUMBER OCR: Double-check every character of the printed meter serial/ID number (distinguishing 0 vs O, 1 vs I, 5 vs S, 8 vs B, 2 vs Z).',
+    '- Cross-reference multiple attached photos if provided (e.g. close-up of rollers + wider view of meter nameplate).',
     'Return ONLY a single valid JSON object matching this exact schema (no markdown, no explanation):',
     '{',
     '  "meterType": "electricity" | "gas" | "water" | "heating",',
@@ -134,13 +155,21 @@ export async function scanMeterPhoto(params: {
     'Rules:',
     `- Use "${params.preferredType}" as meterType unless clearly another meter type (kWh = electricity/heating, m³ = gas/water).`,
     '- Extract the meter serial/ID number into meterNumber if printed on the faceplate, otherwise "".',
-    `- Write any short observation (e.g. "Register 1.8.0", "Tarif T1") in ${languageLabel}, or "" if none.`,
+    `- Write a concise observation (e.g. "Register 1.8.0", "Register 2.8.0", "Tarif T1", or uncertainty due to glare/half-rolled digit) in ${languageLabel}, or "" if none.`,
   ].join('\n');
 
   const prompt =
     params.locale === 'pl'
-      ? 'Odczytaj dokładny stan licznika i numer seryjny z tego zdjęcia.'
-      : 'Lies den exakten Zählerstand und die Zählernummer aus diesem Foto aus.';
+      ? `Odczytaj dokładny stan licznika (z uwzględnieniem czerwonych cyfr dziesiętnych i kodów OBIS) oraz numer seryjny ze wszystkich załączonych zdjęć (${photoList.length}).`
+      : `Lies den exakten Zählerstand (inkl. roter Nachkommastellen, Übergangsrollen und OBIS-Codes) sowie die Zählernummer aus allen angehängten Fotos (${photoList.length}) aus.`;
+
+  const parts: GeminiPart[] = photoList.map((photo) => ({
+    inlineData: {
+      mimeType: photo.mimeType,
+      data: photo.base64Data,
+    },
+  }));
+  parts.push({ text: prompt });
 
   const response = await routeGeminiRequest({
     module: 'inventory',
@@ -149,20 +178,12 @@ export async function scanMeterPhoto(params: {
     contents: [
       {
         role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.image.mimeType,
-              data: params.image.base64Data,
-            },
-          },
-          { text: prompt },
-        ],
+        parts,
       },
     ],
     generationConfig: {
       responseMimeType: 'application/json',
-      maxOutputTokens: 1024,
+      maxOutputTokens: 2048,
     },
   });
 
